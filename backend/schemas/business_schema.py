@@ -134,7 +134,7 @@ class VendorInput(TrimmedModel):
 
 class QuotationInput(TrimmedModel):
     vendor_id: int
-    quote_number: str = Field(min_length=1, max_length=80)
+    quote_number: str = Field(default="", max_length=80)
     quote_date: date
     valid_until: date | None = None
     quantity: Decimal = Field(gt=0, le=1_000_000)

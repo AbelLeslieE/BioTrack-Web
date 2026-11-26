@@ -120,6 +120,8 @@ class BusinessOfficeTests(unittest.TestCase):
 
         quote_a = create_quotation(purchase["id"], QuotationInput(vendor_id=vendor_a["id"], quote_number="QA-1", quote_date=today, quantity=Decimal("2"), unit_price=Decimal("10000.10"), tax_amount=Decimal("3600.04"), discount_amount=Decimal("100.00"), delivery_days=14, warranty_months=24), None, self.db, self.business_user)
         quote_b = create_quotation(purchase["id"], QuotationInput(vendor_id=vendor_b["id"], quote_number="QB-1", quote_date=today, quantity=Decimal("2"), unit_price=Decimal("11000.00"), tax_amount=Decimal("3960.00"), delivery_days=7, warranty_months=36), None, self.db, self.business_user)
+        self.assertRegex(quote_a["quote_number"], rf"^QT-{today.year}-\d{{3}}$")
+        self.assertNotEqual(quote_a["quote_number"], quote_b["quote_number"])
         self.assertEqual(quote_a["total_amount"], Decimal("23500.24"))
         self.assertTrue(quote_b["is_recommended"])
         self.assertEqual(quote_b["evaluation_rank"], 1)
@@ -127,6 +129,13 @@ class BusinessOfficeTests(unittest.TestCase):
         self.assertIn("Longest warranty", quote_b["evaluation_reasons"])
         selected = select_quotation(quote_a["id"], None, self.db, self.manager)
         self.assertEqual(selected["status"], "Selected")
+        self.assertEqual(select_quotation(quote_a["id"], None, self.db, self.manager)["status"], "Selected")
+        with self.assertRaises(HTTPException):
+            select_quotation(quote_b["id"], None, self.db, self.manager)
+        with self.assertRaises(HTTPException):
+            create_quotation(purchase["id"], QuotationInput(vendor_id=vendor_b["id"], quote_date=today, quantity=2, unit_price=9000), None, self.db, self.business_user)
+        with self.assertRaises(HTTPException):
+            update_quotation(quote_b["id"], QuotationInput(vendor_id=vendor_b["id"], quote_date=today, quantity=2, unit_price=11000), None, self.db, self.business_user)
         self.assertLess(quote_a["total_amount"], quote_b["total_amount"])
 
         decide_purchase(purchase["id"], PurchaseDecision(decision="Approved", note="Best evaluated quotation"), None, self.db, self.manager)
@@ -161,6 +170,7 @@ class BusinessOfficeTests(unittest.TestCase):
         dashboard = business_dashboard("2026-27", self.db)
         self.assertEqual(dashboard["summary"]["supplier_outstanding"], Decimal("0.00"))
         self.assertEqual(next(row for row in dashboard["quotations"] if row["id"] == quote_a["id"])["status"], "Selected")
+        self.assertEqual(next(row for row in dashboard["quotations"] if row["id"] == quote_b["id"])["status"], "Not Selected")
         evaluated_a = next(row for row in dashboard["quotations"] if row["id"] == quote_a["id"])
         evaluated_b = next(row for row in dashboard["quotations"] if row["id"] == quote_b["id"])
         self.assertTrue(evaluated_b["is_recommended"])

@@ -17,7 +17,7 @@ test("Business Office stays separate from patient billing", () => {
 test("business portal covers budgets purchases payments insurers and reports", () => {
     const view = read("frontend/dashboard_v2/views/businessView.js");
     const route = read("backend/routes/business_routes.py");
-    for (const phrase of ["Budget execution", "Requests and approvals", "Payment and receipt ledger", "Insurance schemes and settlements", "Download CSV"]) {
+    for (const phrase of ["Budget execution", "Complete purchase workflow", "Payment and receipt ledger", "Insurance schemes and settlements", "Download CSV"]) {
         assert.match(view, new RegExp(phrase));
     }
     assert.match(route, /committed_spend/);
@@ -61,8 +61,29 @@ test("quotations have a dedicated Business Office module", () => {
     assert.match(view, /businessTabButton\("quotations", "scale", "Quotations"\)/);
     assert.match(view, /quotations: renderBusinessQuotations/);
     assert.match(view, /function renderBusinessQuotations\(\)/);
-    for (const phrase of ["Quotation management", "Quotation workbench", "Ready to compare", "Quotation register"]) assert.match(view, new RegExp(phrase));
-    assert.match(view, /openBusinessQuotationModule\(\$\{item\.id\}\)/);
+    for (const phrase of ["Quotation register", "Quotation overview", "Ready to compare", "One decision route"]) assert.match(view, new RegExp(phrase));
+    assert.match(view, /openPurchaseWorkflow\(\$\{item\.id\}\)/);
+    assert.match(view, /Read-only hospital-wide record/);
+});
+
+test("quotation selection is locked inside the purchase workflow", () => {
+    const route = read("backend/routes/business_routes.py");
+    const view = read("frontend/dashboard_v2/views/businessView.js");
+    assert.match(route, /supplier decision is locked for audit/);
+    assert.match(route, /Quotation collection is locked/);
+    for (const phrase of ["Complete purchase workflow", "Open workflow", "Supplier decision locked", "All other quotations remain visible", "Selection locked"]) assert.match(view, new RegExp(phrase));
+    assert.match(view, /function openPurchaseWorkflow\(purchaseId\)/);
+    assert.match(view, /openQuotationComparison\(\$\{purchase\.id\}, true\)/);
+});
+
+test("quotation numbers are assigned automatically", () => {
+    const schema = read("backend/schemas/business_schema.py");
+    const route = read("backend/routes/business_routes.py");
+    const view = read("frontend/dashboard_v2/views/businessView.js");
+    assert.match(schema, /quote_number: str = Field\(default=""/);
+    assert.match(route, /row\.quote_number = f"QT-\{data\.quote_date\.year\}-\{row\.id:03d\}"/);
+    assert.match(view, /Assigned automatically when saved/);
+    assert.doesNotMatch(view, /businessField\("Quotation number \*"/);
 });
 
 test("vendor numbers are assigned automatically", () => {

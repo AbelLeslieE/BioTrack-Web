@@ -952,12 +952,13 @@ def create_quotation(purchase_id: int, data: QuotationInput, request: WebRequest
         raise HTTPException(status_code=404, detail="Purchase request not found.")
     if purchase.status not in {"Submitted", "Approved"}:
         raise HTTPException(status_code=409, detail="Quotations can only be collected before a purchase is ordered.")
+    if db.query(SupplierQuotation).filter(SupplierQuotation.purchase_id == purchase.id, SupplierQuotation.status == "Selected").first():
+        raise HTTPException(status_code=409, detail="Quotation collection is locked because this purchase already has a selected quotation.")
     vendor = db.get(BusinessVendor, data.vendor_id)
     if not vendor or vendor.status != "Active":
         raise HTTPException(status_code=404, detail="Select an active vendor.")
-    if db.query(SupplierQuotation).filter(SupplierQuotation.vendor_id == data.vendor_id, SupplierQuotation.quote_number == data.quote_number).first():
-        raise HTTPException(status_code=409, detail="That quotation number already exists for this vendor.")
     values = data.model_dump()
+    values.pop("quote_number", None)
     subtotal = _money(data.quantity * data.unit_price + data.installation_amount + data.freight_amount + data.training_amount)
     taxable = _money(subtotal - data.discount_amount)
     if taxable < 0:
@@ -967,9 +968,11 @@ def create_quotation(purchase_id: int, data: QuotationInput, request: WebRequest
     total = _money(taxable + tax)
     if total < 0:
         raise HTTPException(status_code=422, detail="Quotation total cannot be negative.")
-    row = SupplierQuotation(**values, purchase_id=purchase.id, total_amount=total, created_by=current_user.username)
+    row = SupplierQuotation(quote_number=f"PENDING-{uuid4().hex}", **values, purchase_id=purchase.id, total_amount=total, created_by=current_user.username)
     db.add(row)
-    record_security_event(db, "business.quotation.created", "success", request=request, actor_user_id=current_user.id, actor_username=current_user.username, target_type="supplier_quotation", target_id=data.quote_number, details={"purchase": purchase.request_number, "vendor": vendor.vendor_name, "total": total}, commit=False)
+    db.flush()
+    row.quote_number = f"QT-{data.quote_date.year}-{row.id:03d}"
+    record_security_event(db, "business.quotation.created", "success", request=request, actor_user_id=current_user.id, actor_username=current_user.username, target_type="supplier_quotation", target_id=row.quote_number, details={"purchase": purchase.request_number, "vendor": vendor.vendor_name, "total": total}, commit=False)
     db.commit()
     db.refresh(row)
     quotations = db.query(SupplierQuotation).filter(SupplierQuotation.purchase_id == purchase.id).all()
@@ -986,13 +989,13 @@ def update_quotation(quotation_id: int, data: QuotationInput, request: WebReques
     purchase = db.get(PurchaseRequest, row.purchase_id)
     if not purchase or purchase.status not in {"Submitted", "Approved"}:
         raise HTTPException(status_code=409, detail="A quotation cannot be edited after the purchase is ordered.")
+    if db.query(SupplierQuotation).filter(SupplierQuotation.purchase_id == purchase.id, SupplierQuotation.status == "Selected").first():
+        raise HTTPException(status_code=409, detail="Quotations are locked after a supplier quotation has been selected.")
     vendor = db.get(BusinessVendor, data.vendor_id)
     if not vendor or vendor.status != "Active":
         raise HTTPException(status_code=404, detail="Select an active vendor.")
-    duplicate = db.query(SupplierQuotation).filter(SupplierQuotation.vendor_id == data.vendor_id, SupplierQuotation.quote_number == data.quote_number, SupplierQuotation.id != quotation_id).first()
-    if duplicate:
-        raise HTTPException(status_code=409, detail="That quotation number already exists for this vendor.")
     values = data.model_dump()
+    values.pop("quote_number", None)
     subtotal = _money(data.quantity * data.unit_price + data.installation_amount + data.freight_amount + data.training_amount)
     taxable = _money(subtotal - data.discount_amount)
     if taxable < 0:
@@ -1028,6 +1031,17 @@ def select_quotation(quotation_id: int, request: WebRequest, db: Session = Depen
     vendor = db.get(BusinessVendor, row.vendor_id)
     if not purchase or purchase.status not in {"Submitted", "Approved"}:
         raise HTTPException(status_code=409, detail="A quotation cannot be selected after the purchase is ordered.")
+    selected = db.query(SupplierQuotation).filter(
+        SupplierQuotation.purchase_id == purchase.id,
+        SupplierQuotation.status == "Selected",
+    ).first()
+    if selected:
+        if selected.id == row.id:
+            quotations = db.query(SupplierQuotation).filter(SupplierQuotation.purchase_id == purchase.id).all()
+            vendors = {item.id: item for item in db.query(BusinessVendor).filter(BusinessVendor.id.in_([item.vendor_id for item in quotations])).all()}
+            lowest = min((_money(item.total_amount) for item in quotations), default=_money(row.total_amount))
+            return _quotation_row(row, vendor, lowest, _quotation_evaluations(quotations, vendors).get(row.id))
+        raise HTTPException(status_code=409, detail=f"Quotation {selected.quote_number} is already selected. The supplier decision is locked for audit.")
     for quotation in db.query(SupplierQuotation).filter(SupplierQuotation.purchase_id == purchase.id).all():
         quotation.status = "Selected" if quotation.id == row.id else "Not Selected"
         quotation.selected_by = current_user.username if quotation.id == row.id else None
