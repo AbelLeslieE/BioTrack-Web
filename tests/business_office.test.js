@@ -149,6 +149,19 @@ test("native accounting and GST are exposed inside the BioTrack Business Office"
     for (const table of ["finance_companies", "finance_accounts", "finance_journal_entries", "finance_journal_lines"]) assert.match(migration, new RegExp(table));
 });
 
+test("procurement uses the correct automatic accounting boundary", () => {
+    const view = read("frontend/dashboard_v2/views/businessView.js");
+    const route = read("backend/routes/accounting_routes.py");
+    const posting = read("backend/services/accounting_posting_service.py");
+    for (const phrase of ["Purchasing → accounting and GST", "PO commitments", "Correct invoice-based accounting", "Updates automatically", "No ledger entry"]) assert.match(view, new RegExp(phrase));
+    assert.match(route, /procurement_integration/);
+    assert.match(route, /Purchase orders are commitments and goods receipts are matching evidence/);
+    assert.match(route, /@router\.post\("\/procurement-postings\/sync"/);
+    assert.match(posting, /def sync_business_office_postings/);
+    assert.match(posting, /source_type="supplier_invoice"/);
+    assert.match(posting, /source_type="supplier_payment"/);
+});
+
 test("native banking imports and reconciles statement transactions", () => {
     const view = read("frontend/dashboard_v2/views/businessView.js");
     const route = read("backend/routes/accounting_routes.py");

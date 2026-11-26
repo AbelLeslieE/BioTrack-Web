@@ -26,6 +26,7 @@ from backend.routes.accounting_routes import (
     bank_reconciliation_suggestions,
     reconcile_bank_transaction,
     reverse_journal_entry,
+    sync_procurement_accounting,
     trial_balance,
 )
 from backend.schemas.accounting_schema import (
@@ -219,6 +220,31 @@ class NativeAccountingTests(unittest.TestCase):
         paid = post_completed_supplier_payment(self.db, payment, invoice, vendor, "business")
         self.assertEqual(paid.total_debit, Decimal("500.00"))
         self.assertEqual(self.db.query(FinanceJournalEntry).count(), 2)
+
+        bridge = finance_dashboard(self.db)["procurement_integration"]
+        self.assertEqual(bridge["posted_supplier_invoices"], 1)
+        self.assertEqual(bridge["posted_input_gst"], Decimal("180.00"))
+        self.assertEqual(bridge["posted_supplier_payments"], Decimal("500.00"))
+        self.assertEqual(bridge["missing_postings"], 0)
+        self.assertFalse(bridge["workflow"][0]["trial_balance"])
+        self.assertTrue(bridge["workflow"][2]["trial_balance"])
+
+        legacy_invoice = SupplierInvoice(
+            purchase_id=purchase.id, vendor_id=vendor.id, invoice_number="INV-LEGACY", invoice_date=date(2026, 11, 25),
+            due_date=date(2026, 12, 25), subtotal_amount=Decimal("100.00"), tax_amount=Decimal("18.00"),
+            total_amount=Decimal("118.00"), approved_amount=Decimal("118.00"), net_payable_amount=Decimal("118.00"),
+            status="Approved", created_by="business", approved_by="manager",
+        )
+        self.db.add(legacy_invoice)
+        self.db.commit()
+        self.assertEqual(finance_dashboard(self.db)["procurement_integration"]["missing_postings"], 1)
+        synchronized = sync_procurement_accounting(None, self.db, self.manager)
+        self.assertEqual(synchronized["supplier_invoices"], 1)
+        self.assertEqual(synchronized["supplier_payments"], 0)
+        self.assertEqual(finance_dashboard(self.db)["procurement_integration"]["missing_postings"], 0)
+        balance = trial_balance(company["id"], self.db)
+        self.assertTrue(balance["balanced"])
+        self.assertEqual(balance["total_debit"], Decimal("1798.00"))
 
     def test_bank_import_is_idempotent_and_reconciles_exact_amount(self):
         company = self._company()

@@ -168,3 +168,51 @@ def post_completed_supplier_payment(db: Session, payment, invoice, vendor, actor
             {"account_id": accounts["BANK"].id, "credit": amount, "description": payment.bank_reference},
         ],
     )
+
+
+def sync_business_office_postings(db: Session, actor: str) -> dict[str, int]:
+    """Backfill missing approved procurement postings without duplicating journals.
+
+    Normal Business Office approval and payment routes post immediately.  This
+    recovery path is for records approved before the hospital books were set up
+    or while finance configuration was incomplete.
+    """
+    from backend.models.business import BusinessVendor, PurchaseRequest, SupplierInvoice, SupplierPayment
+
+    company = _configured_company(db)
+    if not company:
+        raise AccountingPostingError("Set up and initialize the hospital books before synchronizing procurement postings.")
+
+    created_invoices = 0
+    created_payments = 0
+    skipped = 0
+    invoices = db.query(SupplierInvoice).filter(
+        SupplierInvoice.status.in_(["Approved", "Partially Paid", "Paid"]),
+        SupplierInvoice.approved_amount > 0,
+    ).order_by(SupplierInvoice.invoice_date, SupplierInvoice.id).all()
+    for invoice in invoices:
+        purchase = db.get(PurchaseRequest, invoice.purchase_id)
+        vendor = db.get(BusinessVendor, invoice.vendor_id)
+        if not purchase or not vendor:
+            skipped += 1
+            continue
+        existed = db.query(FinanceJournalEntry).filter_by(source_type="supplier_invoice", source_id=invoice.id).first()
+        post_approved_supplier_invoice(db, invoice, purchase, vendor, actor)
+        if not existed:
+            created_invoices += 1
+
+    payments = db.query(SupplierPayment).filter(
+        SupplierPayment.status == "Paid",
+        SupplierPayment.amount > 0,
+    ).order_by(SupplierPayment.paid_date, SupplierPayment.id).all()
+    for payment in payments:
+        invoice = db.get(SupplierInvoice, payment.invoice_id)
+        vendor = db.get(BusinessVendor, invoice.vendor_id) if invoice else None
+        if not invoice or not vendor or not payment.paid_date:
+            skipped += 1
+            continue
+        existed = db.query(FinanceJournalEntry).filter_by(source_type="supplier_payment", source_id=payment.id).first()
+        post_completed_supplier_payment(db, payment, invoice, vendor, actor)
+        if not existed:
+            created_payments += 1
+    return {"supplier_invoices": created_invoices, "supplier_payments": created_payments, "skipped": skipped}

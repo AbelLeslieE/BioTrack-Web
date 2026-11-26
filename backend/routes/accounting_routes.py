@@ -22,7 +22,16 @@ from backend.models.accounting import (
     FinanceJournalLine,
     FinanceTaxTemplate,
 )
-from backend.models.business import BusinessVendor, InsuranceClaimBatch, InsurancePolicy, SupplierInvoice
+from backend.models.business import (
+    BusinessVendor,
+    GoodsReceipt,
+    InsuranceClaimBatch,
+    InsurancePolicy,
+    PurchaseOrder,
+    SupplierInvoice,
+    SupplierPayment,
+    SupplierTaxReconciliation,
+)
 from backend.models.user import User
 from backend.schemas.accounting_schema import (
     AccountInput,
@@ -39,6 +48,7 @@ from backend.schemas.accounting_schema import (
     TaxTemplateInput,
 )
 from backend.services.accounting_service import calculate_gst, money, validate_balanced_lines
+from backend.services.accounting_posting_service import AccountingPostingError, sync_business_office_postings
 from backend.services.security_service import record_security_event
 
 
@@ -153,6 +163,76 @@ def _journal_row(row: FinanceJournalEntry, lines: list[FinanceJournalLine] | Non
     return result
 
 
+def _procurement_accounting_bridge(db: Session) -> dict:
+    """Explain and reconcile the operational procurement-to-ledger boundary."""
+    orders = db.query(PurchaseOrder).filter(PurchaseOrder.status != "Cancelled").all()
+    receipts = db.query(GoodsReceipt).all()
+    invoices = db.query(SupplierInvoice).filter(SupplierInvoice.status.notin_(["Rejected", "Cancelled"])).all()
+    payments = db.query(SupplierPayment).filter(SupplierPayment.status == "Paid").all()
+    reconciliations = db.query(SupplierTaxReconciliation).all()
+    journals = db.query(FinanceJournalEntry).filter(
+        FinanceJournalEntry.source_type.in_(["supplier_invoice", "supplier_payment"]),
+        FinanceJournalEntry.status.in_(["Submitted", "Reversed"]),
+    ).all()
+    journal_map = {(row.source_type, row.source_id): row for row in journals}
+    invoice_totals: dict[int, Decimal] = {}
+    for invoice in invoices:
+        if invoice.purchase_order_id:
+            invoice_totals[invoice.purchase_order_id] = money(invoice_totals.get(invoice.purchase_order_id, Decimal("0")) + money(invoice.total_amount))
+    accepted_quantities: dict[int, Decimal] = {}
+    for receipt in receipts:
+        if receipt.inspection_status in {"Accepted", "Partially Accepted"}:
+            accepted_quantities[receipt.purchase_order_id] = Decimal(accepted_quantities.get(receipt.purchase_order_id, Decimal("0"))) + Decimal(receipt.quantity_accepted or 0)
+
+    open_commitments = Decimal("0")
+    received_not_invoiced = Decimal("0")
+    for order in orders:
+        invoiced = money(invoice_totals.get(order.id, Decimal("0")))
+        open_commitments += max(money(order.total_amount) - invoiced, Decimal("0"))
+        accepted = min(Decimal(accepted_quantities.get(order.id, Decimal("0"))), Decimal(order.quantity or 0))
+        received_value = money(money(order.total_amount) * accepted / Decimal(order.quantity)) if Decimal(order.quantity or 0) > 0 else Decimal("0")
+        received_not_invoiced += max(received_value - invoiced, Decimal("0"))
+
+    posted_invoice_ids = {source_id for source_type, source_id in journal_map if source_type == "supplier_invoice"}
+    posted_payment_ids = {source_id for source_type, source_id in journal_map if source_type == "supplier_payment"}
+    missing_invoices = [row for row in invoices if row.status in {"Approved", "Partially Paid", "Paid"} and row.approved_amount > 0 and row.id not in posted_invoice_ids]
+    missing_payments = [row for row in payments if row.id not in posted_payment_ids]
+    posted_input_gst = money(sum((
+        money(row.tax_amount) * money(row.approved_amount) / money(row.total_amount)
+        for row in invoices
+        if row.id in posted_invoice_ids and money(row.total_amount) > 0
+    ), Decimal("0")))
+    supplier_outstanding = money(sum((
+        max(money(row.net_payable_amount or row.approved_amount) - money(row.paid_amount), Decimal("0"))
+        for row in invoices if row.status in {"Approved", "Partially Paid", "Overdue"}
+    ), Decimal("0")))
+    posted_payments = money(sum((money(row.amount) for row in payments if row.id in posted_payment_ids), Decimal("0")))
+    reconciliation_map = {row.invoice_id: row for row in reconciliations}
+    return {
+        "accounting_policy": "Purchase orders are commitments and goods receipts are matching evidence. Under BioTrack's invoice-based policy, only approved supplier invoices and completed payments post to the trial balance.",
+        "purchase_order_commitments": money(open_commitments),
+        "received_not_invoiced": money(received_not_invoiced),
+        "posted_supplier_invoices": sum(row.id in posted_invoice_ids for row in invoices),
+        "posted_input_gst": posted_input_gst,
+        "supplier_outstanding": supplier_outstanding,
+        "posted_supplier_payments": posted_payments,
+        "gst_reviews_pending": sum(
+            money(row.tax_amount) > 0
+            and (not reconciliation_map.get(row.id) or reconciliation_map[row.id].gstr2b_status != "Matched")
+            for row in invoices
+        ),
+        "missing_postings": len(missing_invoices) + len(missing_payments),
+        "missing_invoice_postings": len(missing_invoices),
+        "missing_payment_postings": len(missing_payments),
+        "workflow": [
+            {"event": "Purchase order", "accounting": "Commitment only", "trial_balance": False},
+            {"event": "Goods receipt", "accounting": "Three-way-match evidence", "trial_balance": False},
+            {"event": "Approved supplier invoice", "accounting": "Expense/asset + input GST + TDS/payable", "trial_balance": True},
+            {"event": "Completed supplier payment", "accounting": "Payable cleared against bank", "trial_balance": True},
+        ],
+    }
+
+
 @router.get("/dashboard")
 def finance_dashboard(db: Session = Depends(get_db)):
     companies = db.query(FinanceCompany).order_by(FinanceCompany.legal_name).all()
@@ -216,6 +296,7 @@ def finance_dashboard(db: Session = Depends(get_db)):
             }
             for row in bank_accounts
         ],
+        "procurement_integration": _procurement_accounting_bridge(db),
         "bank_transactions": [
             {
                 "id": row.id, "bank_account_id": row.bank_account_id, "transaction_date": _iso(row.transaction_date),
@@ -264,6 +345,30 @@ def initialize_finance_company(company_id: int, request: WebRequest, db: Session
     record_security_event(db, "finance.company.initialized", "success", request=request, actor_user_id=current_user.id, actor_username=current_user.username, target_type="finance_company", target_id=company.company_code, details={"accounts_created": created}, commit=False)
     db.commit()
     return {"status": "ok", "company": _company_row(company), "accounts_created": created}
+
+
+@router.post("/procurement-postings/sync", dependencies=[Depends(require_roles("Manager"))])
+def sync_procurement_accounting(request: WebRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Recover approved procurement events that do not yet have ledger journals."""
+    try:
+        result = sync_business_office_postings(db, current_user.username)
+    except AccountingPostingError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    record_security_event(
+        db,
+        "finance.procurement.synchronized",
+        "success",
+        request=request,
+        actor_user_id=current_user.id,
+        actor_username=current_user.username,
+        target_type="finance_company",
+        target_id="active",
+        details=result,
+        commit=False,
+    )
+    db.commit()
+    return {"status": "ok", **result}
 
 
 @router.patch("/companies/{company_id}/lock-date", dependencies=[Depends(require_roles("Manager"))])
