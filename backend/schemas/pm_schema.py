@@ -54,12 +54,20 @@ class PMScheduleUpdate(BaseModel):
 
 class PMComplete(BaseModel):
 
-    engineer_name: str
+    scheduled_date: date
 
-    remarks: Optional[str] = ""
+    remarks: str = Field(default="", max_length=2000)
+
+
+class QRPMComplete(BaseModel):
+
+    schedule_id: int | None
+    scheduled_date: date | None
 
 
 class PMDepartmentResponse(BaseModel):
+
+    scheduled_date: date
 
     response: str
 

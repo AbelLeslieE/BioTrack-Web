@@ -155,6 +155,11 @@ const electricalMenu = `
     <span>Assets</span>
 </a>
 
+<a href="#" class="nav-item" data-page="pm">
+    <i data-lucide="calendar-range"></i>
+    <span>Preventive Maintenance</span>
+</a>
+
 <a href="#" class="nav-item" data-page="inventory">
     <i data-lucide="boxes"></i>
     <span>Inventory & Parts</span>
@@ -195,6 +200,11 @@ const itMenu = `
 <a href="#" class="nav-item" data-page="assets">
     <i data-lucide="laptop"></i>
     <span>Assets</span>
+</a>
+
+<a href="#" class="nav-item" data-page="pm">
+    <i data-lucide="calendar-range"></i>
+    <span>Preventive Maintenance</span>
 </a>
 
 <a href="#" class="nav-item" data-page="inventory">

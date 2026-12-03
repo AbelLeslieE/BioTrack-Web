@@ -16617,6 +16617,128 @@ body.dark-theme .my-requests-loading{color:#9fb0c6!important}
     body.dark-theme .myrequest-table td::before{color:#8295ad}
 }
 
+/* Shared accents for dark controls, work status and follow-up workflows. */
+body.dark-theme {
+    --dark-control:#17283f;
+    --dark-control-border:#405a79;
+    --dark-focus:#93c5fd;
+    --dark-info:#bad9ff;
+    --dark-info-bg:#172f51;
+    --dark-success:#a7f3d0;
+    --dark-success-bg:#153b33;
+    --dark-warning:#fde68a;
+    --dark-warning-bg:#412f16;
+    --dark-danger:#fecaca;
+    --dark-danger-bg:#45242e;
+}
+
+/* PM calendar and the live department-response panel below it. */
+body.dark-theme .pm-page .pm-day.other-month {
+    background:#0d192b!important;
+    border-color:var(--dark-border)!important;
+}
+body.dark-theme .pm-page .pm-day.other-month .pm-day-number {color:#a3b3c7!important}
+body.dark-theme .pm-page .pm-day .pm-day-number {color:var(--dark-text)}
+body.dark-theme .pm-page .pm-day.today .pm-day-number {color:var(--dark-info)}
+body.dark-theme .pm-page .pm-day.today {
+    border-color:var(--dark-focus)!important;
+    box-shadow:inset 0 0 0 1px var(--dark-focus)!important;
+}
+body.dark-theme .pm-page .pm-day:not(.today):hover {
+    background:var(--dark-surface-3)!important;
+    border-color:var(--dark-control-border)!important;
+}
+body.dark-theme .pm-day .pm-event {color:var(--dark-info);background:var(--dark-info-bg)}
+body.dark-theme .pm-day .pm-event.completed {color:var(--dark-success);background:var(--dark-success-bg)}
+body.dark-theme .pm-day .pm-event.overdue {color:var(--dark-danger);background:var(--dark-danger-bg)}
+body.dark-theme :is(.pm-overview-card,.pm-overview-row,.pm-overview-empty,.pm-overview-loading) {
+    color:var(--dark-text);
+    background:var(--dark-surface);
+    border-color:var(--dark-border);
+    box-shadow:none;
+}
+body.dark-theme :is(.pm-overview-row,.pm-overview-empty) {background:var(--dark-surface-2)}
+body.dark-theme :is(.pm-overview-equipment strong,.pm-overview-header h3) {color:var(--dark-text)}
+body.dark-theme :is(.pm-overview-header p,.pm-overview-equipment small,.pm-overview-state small,
+.pm-overview-response p,.pm-overview-response small,.pm-google-calendar-status,.pm-legend .legend-item,
+.pm-reschedule-dialog p) {color:var(--dark-muted)}
+body.dark-theme :is(.pm-overview-refresh,.pm-overview-date,.pm-overview-calendar-link,.pm-overview-actions button) {
+    color:var(--dark-info);
+    background:var(--dark-info-bg);
+    border-color:var(--dark-control-border);
+}
+body.dark-theme :is(.pm-overview-refresh,.pm-overview-calendar-link,.pm-overview-actions button):hover {
+    background:#254569;
+    border-color:var(--dark-focus);
+}
+body.dark-theme :is(.pm-overview-badge,.pm-overview-response-badge) {color:var(--dark-text);background:var(--dark-control)}
+body.dark-theme :is(.pm-overview-badge.upcoming,.pm-overview-badge.completed,.pm-overview-response-badge.approved) {
+    color:var(--dark-success);background:var(--dark-success-bg);
+}
+body.dark-theme :is(.pm-overview-badge.due,.pm-overview-response-badge.pending) {
+    color:var(--dark-warning);background:var(--dark-warning-bg);
+}
+body.dark-theme :is(.pm-overview-badge.overdue,.pm-overview-response-badge.denied) {
+    color:var(--dark-danger);background:var(--dark-danger-bg);
+}
+body.dark-theme :is(.pm-page,.pm-reschedule-dialog,.department-pm-page) :is(button,a,input,textarea,select):focus-visible {
+    outline:2px solid var(--dark-focus);
+    outline-offset:2px;
+}
+
+/* Repair follow-up, stock handoff and transport. Preserve semantic status colors. */
+body.dark-theme :is(.ticket-page .spare-part-row,.ticket-page .spare-parts-locked,
+.qr-scanner-footer,.repair-verification-card,.store-spec,.store-request-facts span,.store-table-wrap th,
+.store-request-card footer .is-secondary) {
+    color:var(--dark-text);background:var(--dark-surface-2);border-color:var(--dark-border);
+}
+body.dark-theme :is(.ticket-page .spare-part-summary,.ticket-page .ticket-attachments-heading>span,
+.ward-boy-delivered,.store-stock-state.is-available,.store-status.is-awaiting-engineer-confirmation) {
+    color:var(--dark-success);background:var(--dark-success-bg);
+}
+body.dark-theme :is(.ticket-page .add-spare-part,.ticket-transport-job-icon,.qr-pm-confirm-icon,
+.store-team,.store-icon-btn,.store-refresh,.ward-boy-task-type.is-pickup) {
+    color:var(--dark-info);background:var(--dark-info-bg);border-color:var(--dark-control-border);
+}
+body.dark-theme :is(.ticket-page .remove-spare-part,.store-request-card footer .is-danger,
+.store-status.is-rejected,.store-stock-state.is-out-of-stock,.ward-boy-priority.is-critical) {
+    color:var(--dark-danger);background:var(--dark-danger-bg);
+}
+body.dark-theme :is(.store-status.is-awaiting-procurement,.store-stock-state.is-low-stock,.ward-boy-priority.is-high) {
+    color:var(--dark-warning);background:var(--dark-warning-bg);
+}
+body.dark-theme :is(.store-empty h3,.ticket-page .spare-parts-locked strong) {color:var(--dark-text)}
+body.dark-theme .store-table-wrap th {color:var(--dark-muted)}
+
+/* Business Office loading, correction, approval and statement states. */
+body.dark-theme :is(.business-loading,.business-empty,.business-inline-empty,.business-form-context,
+.business-workflow-summary article,.business-quote-weights,.mfa-settings-dialog .mfa-secret-row,
+.reports-chart-dialog-close,.reports-icon-button) {
+    color:var(--dark-text);background:var(--dark-surface-2);border-color:var(--dark-border);
+}
+body.dark-theme :is(.business-form-context small,.business-workflow-summary small,.business-workflow-summary em,
+.business-quote-weights small,.business-statements h4,.business-statements section>p,
+.business-bank-suggestions small,.reports-legend-item span:first-child,.reports-summary-item span) {
+    color:var(--dark-muted);
+}
+body.dark-theme :is(.business-row-action,.business-workflow-actions button,.business-weight-grid label,
+.business-quote-weights>button,.business-document-list a) {
+    color:var(--dark-info);background:var(--dark-info-bg);border-color:var(--dark-control-border);
+}
+body.dark-theme :is(.business-row-action,.business-workflow-actions button):hover {
+    color:#fff;background:#254569;border-color:var(--dark-focus);
+}
+body.dark-theme :is(.business-review-banner,.business-status.is-submitted,.business-status.is-pending,
+.business-status.is-partially-paid,.business-procurement-bridge>footer>span.is-warning) {
+    color:var(--dark-warning);background:var(--dark-warning-bg);border-color:#725520;
+}
+body.dark-theme :is(.business-status.is-rejected,.business-status.is-disputed,.business-status.is-cancelled,
+.business-statements .is-deficit) {color:var(--dark-danger);background:var(--dark-danger-bg)}
+body.dark-theme :is(.business-status.is-approved,.business-status.is-paid,.business-status.is-received,
+.business-hero-actions>span) {color:var(--dark-success);background:var(--dark-success-bg)}
+/* Scannable codes intentionally keep a light quiet zone in either theme. */
+body.dark-theme .mfa-settings-dialog .mfa-qr {background:#fff;color:#111827}
+
 /* source: css/toast.css */
 .app-toast-region {
     position: fixed;

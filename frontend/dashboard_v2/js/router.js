@@ -25,8 +25,8 @@ const ROLE_HOME_PAGES = {
 const ROLE_PAGE_ACCESS = {
     admin: new Set(["dashboard", "ticket", "callManagement", "callAssignment", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "centralStore", "storeRequests", "vendors", "businessPortal", "pm", "reports", "users", "qr", "qrAssetProfile", "settings"]),
     engineer: new Set(["engineerDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "reports", "qr", "qrAssetProfile", "settings"]),
-    electrical: new Set(["electricalDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "qr", "qrAssetProfile", "settings"]),
-    it: new Set(["itDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "qr", "qrAssetProfile", "settings"]),
+    electrical: new Set(["electricalDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "qr", "qrAssetProfile", "settings"]),
+    it: new Set(["itDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "qr", "qrAssetProfile", "settings"]),
     user: new Set(["userDashboard", "newRequest", "myRequests", "myAssets", "assetDetails", "departmentPMSchedule", "requestDetails", "qr", "qrAssetProfile", "settings"]),
     wardboy: new Set(["wardBoyDashboard", "settings"]),
     centralstore: new Set(["centralStore", "settings"]),
@@ -127,6 +127,11 @@ function navigate(page) {
 
     if (!["assets", "myAssets"].includes(page) && typeof closeAssetRelocationDialog === "function") {
         closeAssetRelocationDialog();
+    }
+
+    if (page !== "pm") {
+        if (typeof closePMCompletion === "function") closePMCompletion();
+        if (typeof closePMReschedule === "function") closePMReschedule();
     }
 
     if (page !== "reports" && typeof cleanupReportsSchedules === "function") {

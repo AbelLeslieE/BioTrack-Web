@@ -258,3 +258,57 @@ test("procure-to-pay controls cover contracts forecasting alerts GST and TDS", (
     assert.match(notifications, /business_dashboard\(None, db\)/);
     assert.match(notifications, /"businessPortal"/);
 });
+
+test("rejected invoice correction opens a populated form and resubmits the same record", async () => {
+    const vm = require("node:vm");
+    const view = read("frontend/dashboard_v2/views/businessView.js");
+    const invoice = {
+        id: 11, purchase_id: 22, vendor_id: 33, vendor_name: "Vendor", request_number: "PR-1",
+        invoice_number: "INV-1", stored_status: "Rejected", approval_note: "Correct tax <review>",
+        invoice_date: "2026-12-03", due_date: "2027-01-03", subtotal_amount: "800.00",
+        tax_amount: "100.00", discount_amount: "0.00", tds_rate: "2.00",
+    };
+    const modal = { innerHTML: "", querySelector: () => null };
+    const errorBox = { hidden: true };
+    const requests = [];
+    const notifications = [];
+    const context = vm.createContext({
+        document: { getElementById: id => id === "businessModal" ? modal : errorBox },
+        localStorage: { getItem: () => null },
+        window: { BioTrackToast: { success: title => notifications.push(title) } },
+        FormData: class { constructor(form) { this.values = form.values; } entries() { return this.values; } },
+        fetch: async (url, options) => {
+            requests.push([url, options]);
+            return { ok: true, json: async () => ({ id: 11, stored_status: "Submitted" }) };
+        },
+        invoice,
+    });
+    vm.runInContext(view, context);
+    vm.runInContext('businessData = {invoices: [invoice]}; loadBusinessPortal = async () => {};', context);
+    assert.match(vm.runInContext('businessInvoiceActions(invoice, false)', context), /Correct &amp; resubmit/);
+    assert.doesNotMatch(vm.runInContext('businessInvoiceActions({...invoice, stored_status: "Approved"}, false)', context), /invoiceResubmit/);
+    vm.runInContext('openBusinessForm("invoiceResubmit", 11)', context);
+    assert.match(modal.innerHTML, /name="invoice_number" type="text" value="INV-1"[^>]*readonly/);
+    assert.match(modal.innerHTML, /name="subtotal_amount" type="number" value="800.00"/);
+    assert.match(modal.innerHTML, /Correct tax &lt;review&gt;/);
+    assert.match(modal.innerHTML, /Resubmit for approval/);
+
+    context.event = {
+        preventDefault() {},
+        currentTarget: {
+            dataset: { kind: "invoiceResubmit", recordId: "11" },
+            querySelector: () => ({ disabled: false }),
+            values: Object.entries({ purchase_id: "22", vendor_id: "33", quotation_id: "", purchase_order_id: "", goods_receipt_id: "", invoice_number: "INV-1", subtotal_amount: "720.00", tax_amount: "80.00" }),
+        },
+    };
+    await vm.runInContext("submitBusinessForm(event)", context);
+    assert.equal(requests[0][0], "/api/business/invoices/11/resubmit");
+    assert.equal(requests[0][1].method, "PUT");
+    const payload = JSON.parse(requests[0][1].body);
+    assert.equal(payload.invoice_number, "INV-1");
+    assert.equal(payload.vendor_id, 33);
+    assert.equal(payload.goods_receipt_id, null);
+    assert.equal(payload.tax_amount, "80.00");
+    assert.deepEqual(notifications, ["Invoice resubmitted"]);
+    assert.equal(modal.innerHTML, "");
+});

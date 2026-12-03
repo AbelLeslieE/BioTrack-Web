@@ -86,7 +86,7 @@ class Request(Base):
 
     spare_parts = Column(String, default="")
 
-    # Prevent the same maintenance ticket from deducting stock more than once.
+    # Legacy indicator: at least one repair completion has settled its stock.
     stock_deducted = Column(Boolean, nullable=False, default=False)
 
     # Active selections reserve stock for this call until completion, when the
@@ -97,6 +97,12 @@ class Request(Base):
 
     # Non-inventory repair charges (external service, labour, travel, etc.).
     service_cost = Column(Float, nullable=False, default=0)
+
+    # Finalized costs stay immutable while follow-up work is in progress. Null
+    # marks a legacy ticket whose prior completion totals can still be inferred.
+    consumed_spare_parts = Column(Text)
+    incurred_parts_cost = Column(Float)
+    incurred_service_cost = Column(Float)
 
     # A repair is not closed until the requesting department confirms it.
     verification_status = Column(String, nullable=False, default="Not Required")
