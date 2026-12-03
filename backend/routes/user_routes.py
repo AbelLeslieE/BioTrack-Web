@@ -27,6 +27,7 @@ class UserFields(BaseModel):
     phone: str = Field(min_length=1, max_length=30)
     username: str = Field(min_length=3, max_length=80)
     is_active: bool = True
+    dispatch_capacity: int = Field(default=1, ge=1, le=10)
 
     @field_validator("name", "department", "role", "phone", "username")
     @classmethod
@@ -80,6 +81,7 @@ def get_users(
         "is_active": bool(u.is_active),
         "mfa_enabled": bool(u.mfa_enabled),
         "locked_until": u.locked_until,
+        "dispatch_capacity": int(u.dispatch_capacity or 1),
     } for u in users]
 
 @router.post("/register")
@@ -110,6 +112,7 @@ def register(
         password_hash=hashed,
         created_at=datetime.now(),
         is_active=data.is_active,
+        dispatch_capacity=data.dispatch_capacity if data.role in {"BME", "Electrical", "IT"} else 1,
     )
 
     db.add(user)
@@ -178,6 +181,7 @@ def update_user(
     user.phone=data.phone
     user.username=data.username
     user.is_active=data.is_active
+    user.dispatch_capacity=data.dispatch_capacity if data.role in {"BME", "Electrical", "IT"} else 1
 
     if data.password:
         user.password_hash=bcrypt.hashpw(

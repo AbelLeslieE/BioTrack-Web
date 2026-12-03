@@ -1,5 +1,5 @@
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 from sqlalchemy import create_engine
@@ -11,6 +11,12 @@ from backend.models.user import User
 from backend.models.asset import Asset
 from backend.routes.engineer_routes import AvailabilityUpdate, update_engineer_availability
 from backend.routes.request_routes import MaintenanceRequestCreate, create_request
+from backend.services.engineer_dispatch import (
+    assign_available_engineer,
+    dispatch_waiting_calls,
+    engineer_availability,
+    escalate_overdue_critical_calls,
+)
 
 
 def engineer(username: str, role: str = "BME", **overrides) -> User:
@@ -151,6 +157,73 @@ class EngineerDispatchTests(unittest.TestCase):
         self.assertEqual(result["assigned_to_username"], electrical.username)
         ticket = self.session.query(Request).filter(Request.equipment_identifier == "ELEC-100").one()
         self.assertEqual(ticket.service_team, "Electrical")
+
+    def test_waiting_queue_dispatches_critical_before_lower_priorities(self):
+        first = engineer("bio.one", dispatch_capacity=1)
+        second = engineer("bio.two", dispatch_capacity=1)
+        low = Request(ticket_number="BT-LOW", service_team="Biomedical", status="Open", priority="Low", call_received_datetime=datetime.now() - timedelta(hours=2))
+        critical = Request(ticket_number="BT-CRITICAL", service_team="Biomedical", status="Open", priority="Critical", call_received_datetime=datetime.now())
+        self.session.add_all([first, second, low, critical])
+        self.session.commit()
+
+        assigned = dispatch_waiting_calls(self.session, "Biomedical")
+
+        self.assertEqual([item.ticket_number for item, _ in assigned], ["BT-CRITICAL", "BT-LOW"])
+        self.assertIsNotNone(critical.assignment_due_at)
+
+    def test_least_loaded_engineer_is_preferred_with_configurable_capacity(self):
+        loaded = engineer("bio.loaded", dispatch_capacity=3)
+        free = engineer("bio.free", dispatch_capacity=2)
+        active = Request(ticket_number="BT-ACTIVE-2", service_team="Biomedical", status="In Progress", assigned_to_username=loaded.username)
+        waiting = Request(ticket_number="BT-WAIT", service_team="Biomedical", status="Open", priority="Medium")
+        self.session.add_all([loaded, free, active, waiting])
+        self.session.commit()
+
+        selected = assign_available_engineer(self.session, waiting)
+
+        self.assertEqual(selected.username, free.username)
+        self.assertEqual(engineer_availability(self.session, free)["remaining_capacity"], 1)
+
+    def test_absence_range_removes_engineer_until_period_ends(self):
+        absent = engineer(
+            "bio.training",
+            dispatch_capacity=2,
+            unavailable_from=datetime.now() - timedelta(hours=1),
+            unavailable_until=datetime.now() + timedelta(hours=3),
+            availability_type="Training",
+        )
+        self.session.add(absent)
+        self.session.commit()
+
+        state = engineer_availability(self.session, absent)
+
+        self.assertFalse(state["available"])
+        self.assertEqual(state["absence_type"], "Training")
+
+    def test_overdue_critical_call_escalates_to_another_engineer(self):
+        original = engineer("bio.original")
+        replacement = engineer("bio.next")
+        critical = Request(
+            ticket_number="BT-ESCALATE",
+            service_team="Biomedical",
+            status="Assigned",
+            priority="Critical",
+            assigned_to_username=original.username,
+            assigned_to_name=original.name,
+            assigned_at=datetime.now() - timedelta(minutes=20),
+            assignment_due_at=datetime.now() - timedelta(minutes=10),
+            assignment_count=1,
+        )
+        self.session.add_all([original, replacement, critical])
+        self.session.commit()
+
+        result = escalate_overdue_critical_calls(self.session, "Biomedical")
+
+        self.assertEqual(result[0]["replacement"], replacement.name)
+        self.assertEqual(critical.assigned_to_username, replacement.username)
+        self.assertEqual(critical.escalation_count, 1)
+        self.assertEqual(critical.assignment_count, 2)
+        self.assertTrue(any(event.event_type == "critical_escalated" for event in critical.timeline_events))
 
 
 if __name__ == "__main__":

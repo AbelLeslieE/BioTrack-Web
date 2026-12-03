@@ -56,6 +56,15 @@ class Request(Base):
 
     assigned_to_name = Column(String)
 
+    assigned_at = Column(DateTime)
+    assignment_due_at = Column(DateTime)
+    accepted_at = Column(DateTime)
+    assignment_count = Column(Integer, nullable=False, default=0)
+    escalation_count = Column(Integer, nullable=False, default=0)
+    handover_count = Column(Integer, nullable=False, default=0)
+    last_escalated_at = Column(DateTime)
+    last_assigned_username = Column(String)
+
     call_received_datetime = Column(
         DateTime,
         default=datetime.now

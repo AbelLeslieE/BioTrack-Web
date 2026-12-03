@@ -49,7 +49,11 @@ class User(Base):
 
     mfa_pending_secret = Column(Text)
 
-    # Engineers can opt out of automatic dispatch for one calendar day. The
-    # date-based flag expires without a scheduler or administrator action.
+    # Legacy one-day flag retained for compatibility with existing records.
     unavailable_on = Column(Date)
+    unavailable_from = Column(DateTime)
+    unavailable_until = Column(DateTime)
+    availability_type = Column(String)
     availability_note = Column(Text)
+    # Number of simultaneous active maintenance calls this engineer can own.
+    dispatch_capacity = Column(Integer, nullable=False, default=1)

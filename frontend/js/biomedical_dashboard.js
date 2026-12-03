@@ -106,44 +106,101 @@ function renderEngineerAvailability(availability) {
     const detail = document.getElementById("engineerAvailabilityDetail");
     const button = document.getElementById("engineerAvailabilityButton");
     if (!panel || !status || !detail || !button || !availability) return;
-    panel.className = `engineer-availability is-${String(availability.status || "available").toLowerCase()}`;
+    panel.className = `engineer-availability is-${String(availability.status || "available").toLowerCase().replace(/\s+/g, "-")}`;
     status.textContent = availability.status || "Available";
+    const capacity = Number(availability.capacity || 1);
+    const active = Number(availability.active_calls || 0);
     detail.textContent = availability.absent_today
-        ? "You will not receive new calls today."
-        : availability.status === "Busy"
-            ? `${availability.active_ticket || "An active call"} keeps you out of the dispatch pool.`
-            : "You can receive the next call for your engineering team.";
+        ? `${availability.absence_type || "Absence"} · no new calls during this period.`
+        : `${active} of ${capacity} active call${capacity === 1 ? "" : "s"}; ${Math.max(0, capacity - active)} slot${capacity - active === 1 ? "" : "s"} available.`;
     button.disabled = false;
     button.dataset.absent = availability.absent_today ? "true" : "false";
-    button.textContent = availability.absent_today ? "Mark available" : "Mark absent today";
+    button.dataset.from = availability.unavailable_from || "";
+    button.dataset.until = availability.unavailable_until || "";
+    button.dataset.type = availability.absence_type || "Annual leave";
+    button.dataset.note = availability.note || "";
+    button.textContent = availability.absent_today ? "Manage absence" : "Manage";
 }
 
-async function toggleEngineerAbsence() {
+function engineerLocalDateTime(value) {
+    if (value) return String(value).slice(0, 16);
+    const date = new Date();
+    date.setMinutes(Math.ceil(date.getMinutes() / 15) * 15, 0, 0);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function openEngineerAvailabilityDialog() {
     const button = document.getElementById("engineerAvailabilityButton");
     if (!button || button.disabled) return;
-    const absentToday = button.dataset.absent !== "true";
-    const previousText = button.textContent;
+    closeEngineerAvailabilityDialog();
+    const start = engineerLocalDateTime(button.dataset.from);
+    const defaultEnd = new Date(new Date(start).getTime() + 4 * 60 * 60 * 1000);
+    const end = button.dataset.until || new Date(defaultEnd.getTime() - defaultEnd.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const modal = document.createElement("div");
+    modal.id = "engineerAvailabilityDialog";
+    modal.className = "engineer-absence-backdrop";
+    modal.innerHTML = `<section class="engineer-absence-dialog" role="dialog" aria-modal="true" aria-labelledby="engineerAbsenceTitle">
+        <header><span><i data-lucide="calendar-off"></i></span><div><small>Automatic dispatch</small><h2 id="engineerAbsenceTitle">Plan an absence period</h2><p>Calls will only be assigned outside this period and within your capacity.</p></div><button type="button" onclick="closeEngineerAvailabilityDialog()" aria-label="Close"><i data-lucide="x"></i></button></header>
+        <form onsubmit="saveEngineerAbsence(event)"><div class="engineer-absence-grid">
+            <label><span>Absence type</span><select name="absence_type"><option>Half-day</option><option>Annual leave</option><option>Training</option><option>Emergency leave</option><option>Other</option></select></label>
+            <label><span>From</span><input name="unavailable_from" type="datetime-local" value="${start}" required></label>
+            <label><span>Until</span><input name="unavailable_until" type="datetime-local" value="${String(end).slice(0, 16)}" required></label>
+            <label class="is-wide"><span>Note</span><textarea name="note" maxlength="300" placeholder="Optional handover or availability note">${escapeHTML(button.dataset.note || "")}</textarea></label>
+            <p id="engineerAbsenceError" class="engineer-absence-error"></p>
+        </div><footer>${button.dataset.absent === "true" ? '<button class="is-available" type="button" onclick="restoreEngineerAvailability()">Available now</button>' : ""}<button type="button" onclick="closeEngineerAvailabilityDialog()">Cancel</button><button class="is-primary" type="submit"><i data-lucide="check"></i> Save period</button></footer></form>
+    </section>`;
+    document.body.appendChild(modal);
+    modal.querySelector('[name="absence_type"]').value = button.dataset.type || "Annual leave";
+    window.lucide?.createIcons();
+}
+
+function closeEngineerAvailabilityDialog() {
+    document.getElementById("engineerAvailabilityDialog")?.remove();
+}
+
+async function updateEngineerAvailability(payload) {
+    const response = await fetch("/api/engineer/availability", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.detail || "Unable to update availability.");
+    closeEngineerAvailabilityDialog();
+    renderEngineerAvailability(result);
+    const moved = Array.isArray(result.released_calls) ? result.released_calls.length : 0;
+    BioTrackToast.success("Availability updated", moved ? `${moved} unstarted call${moved === 1 ? " was" : "s were"} safely returned to dispatch.` : "Your dispatch availability is up to date.");
+    await loadEngineerDashboard();
+}
+
+async function saveEngineerAbsence(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector('[type="submit"]');
+    const error = document.getElementById("engineerAbsenceError");
     try {
-        button.disabled = true;
-        button.textContent = "Updating…";
-        const response = await fetch("/api/engineer/availability", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ absent_today: absentToday, note: absentToday ? "Absent today" : "" }),
+        submit.disabled = true;
+        error.textContent = "";
+        const data = new FormData(form);
+        await updateEngineerAvailability({
+            available: false,
+            absence_type: data.get("absence_type"),
+            unavailable_from: data.get("unavailable_from"),
+            unavailable_until: data.get("unavailable_until"),
+            note: data.get("note") || "",
         });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.detail || "Unable to update availability.");
-        renderEngineerAvailability(result);
-        const moved = Array.isArray(result.released_calls) ? result.released_calls.length : 0;
-        BioTrackToast.success(
-            absentToday ? "Marked absent for today" : "Availability restored",
-            moved ? `${moved} waiting call${moved === 1 ? " was" : "s were"} returned to automatic dispatch.` : absentToday ? "You will not receive new calls today." : "You can receive new calls when you are free."
-        );
-        await loadEngineerDashboard();
-    } catch (error) {
-        BioTrackToast.error("Availability not changed", error.message);
-        button.disabled = false;
-        button.textContent = previousText;
+    } catch (exception) {
+        error.textContent = exception.message;
+        submit.disabled = false;
+    }
+}
+
+async function restoreEngineerAvailability() {
+    const error = document.getElementById("engineerAbsenceError");
+    try {
+        await updateEngineerAvailability({ available: true });
+    } catch (exception) {
+        if (error) error.textContent = exception.message;
     }
 }
 

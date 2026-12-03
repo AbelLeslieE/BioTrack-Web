@@ -17,7 +17,7 @@ from backend.models.request_attachment import RequestAttachment
 from backend.models.user import User
 from backend.models.asset import Asset
 from backend.services.maintenance_timeline import record_maintenance_event, serialize_maintenance_timeline
-from backend.services.engineer_dispatch import assign_available_engineer
+from backend.services.engineer_dispatch import dispatch_waiting_calls
 from backend.services.ward_boy_service import create_ward_boy_task
 from backend.services.attachment_service import ATTACHMENT_DIRECTORY
 from backend.auth import get_current_user, require_roles
@@ -201,7 +201,8 @@ def create_request(
         f"Received by the {service_team} maintenance team.",
         created_at,
     )
-    assigned_engineer = assign_available_engineer(db, request)
+    assigned_pairs = dispatch_waiting_calls(db, service_team)
+    assigned_engineer = next((engineer for queued, engineer in assigned_pairs if queued.id == request.id), None)
     ward_boy_task = None
     if data.request_ward_boy_pickup:
         ward_boy_task = create_ward_boy_task(

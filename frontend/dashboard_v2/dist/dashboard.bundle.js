@@ -1777,7 +1777,7 @@ function engineerDashboardView() {
             <div id="engineerAvailability" class="engineer-availability is-loading">
                 <span><i data-lucide="circle-dashed"></i></span>
                 <div><small>Automatic assignment</small><strong id="engineerAvailabilityStatus">Checking availability…</strong><em id="engineerAvailabilityDetail">New calls are assigned only when you are free.</em></div>
-                <button id="engineerAvailabilityButton" type="button" onclick="toggleEngineerAbsence()" disabled>Update</button>
+                <button id="engineerAvailabilityButton" type="button" onclick="openEngineerAvailabilityDialog()" disabled>Manage</button>
             </div>
             <button class="primary-btn" onclick="navigate('callManagement')">
                 <i data-lucide="clipboard-list"></i>
@@ -2872,6 +2872,12 @@ function renderMaintenance() {
                 <article class="maintenance-metric is-green"><span class="maintenance-metric-icon"><i data-lucide="circle-check-big"></i></span><div><small>Completed</small><strong id="completedCalls">0</strong><em>Resolved and closed calls</em></div></article>
             </section>
 
+            <section class="dispatch-performance" aria-label="Dispatch performance">
+                <header><div><span class="maintenance-section-kicker"><i data-lucide="chart-no-axes-combined"></i> Last 30 days</span><h2>Dispatch performance</h2><p>Assignment, response and workload indicators calculated from the maintenance timeline.</p></div><span id="dispatchReassignmentSummary">Loading patterns…</span></header>
+                <div class="dispatch-timing-grid"><article><small>Average assignment</small><strong id="averageAssignmentTime">—</strong></article><article><small>Average acceptance</small><strong id="averageAcceptanceTime">—</strong></article><article><small>Average arrival</small><strong id="averageArrivalTime">—</strong></article><article><small>Average repair</small><strong id="averageRepairTime">—</strong></article></div>
+                <div id="dispatchWorkload" class="dispatch-workload"><p>Loading engineer workload…</p></div>
+            </section>
+
             <section class="maintenance-workspace">
                 <header class="maintenance-workspace-header">
                     <div><span class="maintenance-section-kicker"><i data-lucide="list-filter"></i> Service request queue</span><h2>Maintenance calls</h2><p id="maintenanceResultsSummary">Loading service requests…</p></div>
@@ -2936,13 +2942,15 @@ async function loadMaintenanceData({ silent = false } = {}) {
     refreshButton?.classList.add("is-loading");
     if (refreshButton) refreshButton.disabled = true;
     try {
-        const [response, techniciansResponse] = await Promise.all([
+        const [response, techniciansResponse, performanceResponse] = await Promise.all([
             fetch("/api/engineer/maintenance", { headers: { Accept: "application/json" } }),
             fetch("/api/engineer/technicians", { headers: { Accept: "application/json" } }),
+            fetch("/api/engineer/performance?days=30", { headers: { Accept: "application/json" } }),
         ]);
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || "Unable to load maintenance data.");
         maintenanceTechnicians = techniciansResponse.ok ? await techniciansResponse.json() : [];
+        if (performanceResponse.ok) renderDispatchPerformance(await performanceResponse.json());
         maintenanceCalls = Array.isArray(data.calls) ? data.calls : [];
         updateMaintenanceMetrics(data);
         populateMaintenanceFilters(maintenanceCalls);
@@ -2956,6 +2964,38 @@ async function loadMaintenanceData({ silent = false } = {}) {
         refreshButton?.classList.remove("is-loading");
         if (refreshButton) refreshButton.disabled = false;
     }
+}
+
+function dispatchDuration(hours) {
+    const value = Number(hours || 0);
+    if (!value) return "No data";
+    if (value < 1) return `${Math.round(value * 60)} min`;
+    return `${value.toFixed(value >= 10 ? 0 : 1)} h`;
+}
+
+function renderDispatchPerformance(data) {
+    const summary = data?.summary || {};
+    const timings = {
+        averageAssignmentTime: summary.average_assignment_hours,
+        averageAcceptanceTime: summary.average_acceptance_hours,
+        averageArrivalTime: summary.average_arrival_hours,
+        averageRepairTime: summary.average_repair_hours,
+    };
+    Object.entries(timings).forEach(([id, value]) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = dispatchDuration(value);
+    });
+    const pattern = document.getElementById("dispatchReassignmentSummary");
+    if (pattern) pattern.textContent = `${Number(summary.reassigned_calls || 0)} reassigned · ${Number(summary.escalations || 0)} escalated · ${Number(summary.handovers || 0)} handed over`;
+    const workload = document.getElementById("dispatchWorkload");
+    if (!workload) return;
+    const engineers = Array.isArray(data?.workload) ? data.workload : [];
+    workload.innerHTML = engineers.length ? engineers.map(engineer => {
+        const capacity = Math.max(1, Number(engineer.capacity || 1));
+        const active = Number(engineer.active_calls || 0);
+        const percentage = Math.min(100, Math.round(active / capacity * 100));
+        return `<article><div><span>${escapeHTML(engineer.name)}</span><small>${escapeHTML(engineer.service_team || "Engineering")} · ${escapeHTML(engineer.status || "Available")}</small></div><strong>${active}/${capacity}</strong><div class="dispatch-capacity-bar"><i style="width:${percentage}%"></i></div><em>${Number(engineer.assignments || 0)} assignments · ${Number(engineer.completed || 0)} completed</em></article>`;
+    }).join("") : "<p>No active engineers are configured for this service team.</p>";
 }
 
 function updateMaintenanceMetrics(data) {
@@ -3680,6 +3720,8 @@ async function loadTicket() {
 
             <div class="ticket-actions">
 
+                ${ticket.can_accept ? `<button class="ticket-btn primary" onclick="acceptCurrentTicket()"><i data-lucide="badge-check"></i> Accept Call</button>` : ""}
+
                 <button
                     class="ticket-btn secondary"
                     onclick="startWork()"
@@ -3700,6 +3742,8 @@ async function loadTicket() {
                 >
                     💾 Save Progress
                 </button>
+
+                ${ticket.can_handover ? `<button class="ticket-btn secondary" onclick="openTicketWorkflowDialog('handover')"><i data-lucide="arrow-right-left"></i> Handover</button><button class="ticket-btn secondary" onclick="openTicketWorkflowDialog('delay')"><i data-lucide="clock-alert"></i> Report Delay</button>` : ""}
 
             </div>
 
@@ -3743,6 +3787,60 @@ async function loadTicket() {
 
     }
 
+}
+
+async function acceptCurrentTicket() {
+    try {
+        const response = await fetch(`/api/engineer/ticket/${currentTicketId}/accept`, { method: "POST" });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || "Unable to accept the call.");
+        BioTrackToast.success("Call accepted", "The requesting department has been notified.");
+        await loadTicket();
+    } catch (error) {
+        BioTrackToast.error("Call not accepted", error.message);
+    }
+}
+
+function closeTicketWorkflowDialog() {
+    document.getElementById("ticketWorkflowDialog")?.remove();
+}
+
+function openTicketWorkflowDialog(kind) {
+    closeTicketWorkflowDialog();
+    const isHandover = kind === "handover";
+    const options = isHandover
+        ? '<option value="">Automatically choose least-loaded engineer</option>' + (ticketTechnicians || []).filter(item => item.available).map(item => `<option value="${escapeHTML(item.username)}">${escapeHTML(item.name)} · ${Number(item.active_calls || 0)}/${Number(item.capacity || 1)} calls</option>`).join("")
+        : "";
+    const modal = document.createElement("div");
+    modal.id = "ticketWorkflowDialog";
+    modal.className = "ticket-workflow-backdrop";
+    modal.innerHTML = `<section class="ticket-workflow-dialog" role="dialog" aria-modal="true" aria-labelledby="ticketWorkflowTitle"><header><span><i data-lucide="${isHandover ? "arrow-right-left" : "clock-alert"}"></i></span><div><small>Maintenance workflow</small><h2 id="ticketWorkflowTitle">${isHandover ? "Hand over unfinished work" : "Report a work delay"}</h2><p>${isHandover ? "The complete assignment history will remain in the ticket timeline." : "The requesting department will see this delay and its reason."}</p></div><button type="button" onclick="closeTicketWorkflowDialog()"><i data-lucide="x"></i></button></header><form onsubmit="submitTicketWorkflow(event, '${kind}')"><div>${isHandover ? `<label><span>Replacement engineer</span><select name="target_username">${options}</select></label>` : ""}<label><span>Reason</span><textarea name="reason" minlength="3" maxlength="500" required placeholder="${isHandover ? "Shift end, leave or handover details" : "Parts delay, access issue or expected next step"}"></textarea></label><p id="ticketWorkflowError"></p></div><footer><button type="button" onclick="closeTicketWorkflowDialog()">Cancel</button><button class="is-primary" type="submit"><i data-lucide="check"></i> ${isHandover ? "Complete handover" : "Notify department"}</button></footer></form></section>`;
+    document.body.appendChild(modal);
+    window.lucide?.createIcons();
+    modal.querySelector("textarea")?.focus();
+}
+
+async function submitTicketWorkflow(event, kind) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('[type="submit"]');
+    const error = document.getElementById("ticketWorkflowError");
+    const data = new FormData(form);
+    try {
+        button.disabled = true;
+        error.textContent = "";
+        const payload = { reason: data.get("reason") };
+        if (kind === "handover") payload.target_username = data.get("target_username") || null;
+        const response = await fetch(`/api/engineer/ticket/${currentTicketId}/${kind}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || `Unable to ${kind} this call.`);
+        closeTicketWorkflowDialog();
+        BioTrackToast.success(kind === "handover" ? "Handover completed" : "Delay reported", kind === "handover" ? (result.assigned_to_name ? `${result.assigned_to_name} now owns the call.` : "The engineering head has been notified because no replacement has capacity.") : "The requesting department has been notified.");
+        await loadTicket();
+    } catch (exception) {
+        error.textContent = exception.message;
+        button.disabled = false;
+    }
 }
 // ==========================================
 // SAVE TICKET
@@ -14317,6 +14415,7 @@ function showRegisterUser() {
                         <label><span>Username</span><input id="newUsername" minlength="3" maxlength="80" autocomplete="username" placeholder="e.g. anjali.thomas" required></label>
                         <label><span>Department</span><select id="newDept" required>${renderHospitalDepartmentOptions(currentUser?.department)}</select></label>
                         <label><span>Access role</span><select id="newRole" required><option value="">Select a role</option><option value="Manager">Administrator</option><option value="BME">Biomedical Engineer</option><option value="Electrical">Electrical Engineer</option><option value="IT">IT Department</option><option value="User">Department User</option><option value="WardBoy">Ward Boy</option><option value="CentralStore">Central Store</option><option value="Business">Business Office</option></select></label>
+                        <label id="dispatchCapacityField" hidden><span>Active call capacity</span><input id="newDispatchCapacity" type="number" min="1" max="10" value="${Number(currentUser?.dispatch_capacity || 1)}" required><small>Maximum calls this engineer may own at the same time.</small></label>
                         <label><span>Email address</span><input id="newEmail" type="email" autocomplete="email" placeholder="name@hospital.org" required></label>
                         <label><span>Phone number</span><input id="newPhone" type="tel" autocomplete="tel" placeholder="10-digit mobile number" required></label>
                         <label class="user-password-field"><span>${currentUser ? "New password" : "Password"}</span><div><input id="newPassword" type="password" minlength="12" maxlength="72" autocomplete="new-password" placeholder="${currentUser ? "Leave blank to keep current" : "At least 12 characters"}" ${currentUser ? "" : "required"}><button type="button" onclick="toggleUserPassword()" aria-label="Show password"><i data-lucide="eye"></i></button></div><small>${currentUser ? "Only enter a password if it needs to change." : "Use 12–72 characters."}</small></label>
@@ -14349,6 +14448,8 @@ function syncServiceRoleDepartment() {
     const roleSelect = document.getElementById("newRole");
     const departmentSelect = document.getElementById("newDept");
     if (!roleSelect || !departmentSelect) return;
+    const capacityField = document.getElementById("dispatchCapacityField");
+    if (capacityField) capacityField.hidden = !["BME", "Electrical", "IT"].includes(roleSelect.value);
     const lockedDepartment = roleSelect.value === "WardBoy"
         ? "Hospital Support Services"
         : roleSelect.value === "CentralStore" ? "Central Store"
@@ -14397,7 +14498,7 @@ async function registerUser() {
     if (saveButton) saveButton.disabled = true;
     const wasEditing = Boolean(editingUserId);
     try {
-        const payload = { name: newName.value.trim(), department: newDept.value.trim(), role: newRole.value, email: newEmail.value.trim(), phone: newPhone.value.trim(), username: newUsername.value.trim(), password: newPassword.value, is_active: document.getElementById("newAccountStatus")?.value !== "disabled", reset_mfa: Boolean(document.getElementById("resetUserMfa")?.checked) };
+        const payload = { name: newName.value.trim(), department: newDept.value.trim(), role: newRole.value, email: newEmail.value.trim(), phone: newPhone.value.trim(), username: newUsername.value.trim(), password: newPassword.value, is_active: document.getElementById("newAccountStatus")?.value !== "disabled", reset_mfa: Boolean(document.getElementById("resetUserMfa")?.checked), dispatch_capacity: Number(document.getElementById("newDispatchCapacity")?.value || 1) };
         const response = await fetch(editingUserId ? `/api/users/${editingUserId}` : "/api/users/register", { method: editingUserId ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {
@@ -17172,44 +17273,101 @@ function renderEngineerAvailability(availability) {
     const detail = document.getElementById("engineerAvailabilityDetail");
     const button = document.getElementById("engineerAvailabilityButton");
     if (!panel || !status || !detail || !button || !availability) return;
-    panel.className = `engineer-availability is-${String(availability.status || "available").toLowerCase()}`;
+    panel.className = `engineer-availability is-${String(availability.status || "available").toLowerCase().replace(/\s+/g, "-")}`;
     status.textContent = availability.status || "Available";
+    const capacity = Number(availability.capacity || 1);
+    const active = Number(availability.active_calls || 0);
     detail.textContent = availability.absent_today
-        ? "You will not receive new calls today."
-        : availability.status === "Busy"
-            ? `${availability.active_ticket || "An active call"} keeps you out of the dispatch pool.`
-            : "You can receive the next call for your engineering team.";
+        ? `${availability.absence_type || "Absence"} · no new calls during this period.`
+        : `${active} of ${capacity} active call${capacity === 1 ? "" : "s"}; ${Math.max(0, capacity - active)} slot${capacity - active === 1 ? "" : "s"} available.`;
     button.disabled = false;
     button.dataset.absent = availability.absent_today ? "true" : "false";
-    button.textContent = availability.absent_today ? "Mark available" : "Mark absent today";
+    button.dataset.from = availability.unavailable_from || "";
+    button.dataset.until = availability.unavailable_until || "";
+    button.dataset.type = availability.absence_type || "Annual leave";
+    button.dataset.note = availability.note || "";
+    button.textContent = availability.absent_today ? "Manage absence" : "Manage";
 }
 
-async function toggleEngineerAbsence() {
+function engineerLocalDateTime(value) {
+    if (value) return String(value).slice(0, 16);
+    const date = new Date();
+    date.setMinutes(Math.ceil(date.getMinutes() / 15) * 15, 0, 0);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function openEngineerAvailabilityDialog() {
     const button = document.getElementById("engineerAvailabilityButton");
     if (!button || button.disabled) return;
-    const absentToday = button.dataset.absent !== "true";
-    const previousText = button.textContent;
+    closeEngineerAvailabilityDialog();
+    const start = engineerLocalDateTime(button.dataset.from);
+    const defaultEnd = new Date(new Date(start).getTime() + 4 * 60 * 60 * 1000);
+    const end = button.dataset.until || new Date(defaultEnd.getTime() - defaultEnd.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const modal = document.createElement("div");
+    modal.id = "engineerAvailabilityDialog";
+    modal.className = "engineer-absence-backdrop";
+    modal.innerHTML = `<section class="engineer-absence-dialog" role="dialog" aria-modal="true" aria-labelledby="engineerAbsenceTitle">
+        <header><span><i data-lucide="calendar-off"></i></span><div><small>Automatic dispatch</small><h2 id="engineerAbsenceTitle">Plan an absence period</h2><p>Calls will only be assigned outside this period and within your capacity.</p></div><button type="button" onclick="closeEngineerAvailabilityDialog()" aria-label="Close"><i data-lucide="x"></i></button></header>
+        <form onsubmit="saveEngineerAbsence(event)"><div class="engineer-absence-grid">
+            <label><span>Absence type</span><select name="absence_type"><option>Half-day</option><option>Annual leave</option><option>Training</option><option>Emergency leave</option><option>Other</option></select></label>
+            <label><span>From</span><input name="unavailable_from" type="datetime-local" value="${start}" required></label>
+            <label><span>Until</span><input name="unavailable_until" type="datetime-local" value="${String(end).slice(0, 16)}" required></label>
+            <label class="is-wide"><span>Note</span><textarea name="note" maxlength="300" placeholder="Optional handover or availability note">${escapeHTML(button.dataset.note || "")}</textarea></label>
+            <p id="engineerAbsenceError" class="engineer-absence-error"></p>
+        </div><footer>${button.dataset.absent === "true" ? '<button class="is-available" type="button" onclick="restoreEngineerAvailability()">Available now</button>' : ""}<button type="button" onclick="closeEngineerAvailabilityDialog()">Cancel</button><button class="is-primary" type="submit"><i data-lucide="check"></i> Save period</button></footer></form>
+    </section>`;
+    document.body.appendChild(modal);
+    modal.querySelector('[name="absence_type"]').value = button.dataset.type || "Annual leave";
+    window.lucide?.createIcons();
+}
+
+function closeEngineerAvailabilityDialog() {
+    document.getElementById("engineerAvailabilityDialog")?.remove();
+}
+
+async function updateEngineerAvailability(payload) {
+    const response = await fetch("/api/engineer/availability", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.detail || "Unable to update availability.");
+    closeEngineerAvailabilityDialog();
+    renderEngineerAvailability(result);
+    const moved = Array.isArray(result.released_calls) ? result.released_calls.length : 0;
+    BioTrackToast.success("Availability updated", moved ? `${moved} unstarted call${moved === 1 ? " was" : "s were"} safely returned to dispatch.` : "Your dispatch availability is up to date.");
+    await loadEngineerDashboard();
+}
+
+async function saveEngineerAbsence(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector('[type="submit"]');
+    const error = document.getElementById("engineerAbsenceError");
     try {
-        button.disabled = true;
-        button.textContent = "Updating…";
-        const response = await fetch("/api/engineer/availability", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ absent_today: absentToday, note: absentToday ? "Absent today" : "" }),
+        submit.disabled = true;
+        error.textContent = "";
+        const data = new FormData(form);
+        await updateEngineerAvailability({
+            available: false,
+            absence_type: data.get("absence_type"),
+            unavailable_from: data.get("unavailable_from"),
+            unavailable_until: data.get("unavailable_until"),
+            note: data.get("note") || "",
         });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.detail || "Unable to update availability.");
-        renderEngineerAvailability(result);
-        const moved = Array.isArray(result.released_calls) ? result.released_calls.length : 0;
-        BioTrackToast.success(
-            absentToday ? "Marked absent for today" : "Availability restored",
-            moved ? `${moved} waiting call${moved === 1 ? " was" : "s were"} returned to automatic dispatch.` : absentToday ? "You will not receive new calls today." : "You can receive new calls when you are free."
-        );
-        await loadEngineerDashboard();
-    } catch (error) {
-        BioTrackToast.error("Availability not changed", error.message);
-        button.disabled = false;
-        button.textContent = previousText;
+    } catch (exception) {
+        error.textContent = exception.message;
+        submit.disabled = false;
+    }
+}
+
+async function restoreEngineerAvailability() {
+    const error = document.getElementById("engineerAbsenceError");
+    try {
+        await updateEngineerAvailability({ available: true });
+    } catch (exception) {
+        if (error) error.textContent = exception.message;
     }
 }
 

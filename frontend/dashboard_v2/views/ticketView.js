@@ -389,6 +389,8 @@ async function loadTicket() {
 
             <div class="ticket-actions">
 
+                ${ticket.can_accept ? `<button class="ticket-btn primary" onclick="acceptCurrentTicket()"><i data-lucide="badge-check"></i> Accept Call</button>` : ""}
+
                 <button
                     class="ticket-btn secondary"
                     onclick="startWork()"
@@ -409,6 +411,8 @@ async function loadTicket() {
                 >
                     💾 Save Progress
                 </button>
+
+                ${ticket.can_handover ? `<button class="ticket-btn secondary" onclick="openTicketWorkflowDialog('handover')"><i data-lucide="arrow-right-left"></i> Handover</button><button class="ticket-btn secondary" onclick="openTicketWorkflowDialog('delay')"><i data-lucide="clock-alert"></i> Report Delay</button>` : ""}
 
             </div>
 
@@ -452,6 +456,60 @@ async function loadTicket() {
 
     }
 
+}
+
+async function acceptCurrentTicket() {
+    try {
+        const response = await fetch(`/api/engineer/ticket/${currentTicketId}/accept`, { method: "POST" });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || "Unable to accept the call.");
+        BioTrackToast.success("Call accepted", "The requesting department has been notified.");
+        await loadTicket();
+    } catch (error) {
+        BioTrackToast.error("Call not accepted", error.message);
+    }
+}
+
+function closeTicketWorkflowDialog() {
+    document.getElementById("ticketWorkflowDialog")?.remove();
+}
+
+function openTicketWorkflowDialog(kind) {
+    closeTicketWorkflowDialog();
+    const isHandover = kind === "handover";
+    const options = isHandover
+        ? '<option value="">Automatically choose least-loaded engineer</option>' + (ticketTechnicians || []).filter(item => item.available).map(item => `<option value="${escapeHTML(item.username)}">${escapeHTML(item.name)} · ${Number(item.active_calls || 0)}/${Number(item.capacity || 1)} calls</option>`).join("")
+        : "";
+    const modal = document.createElement("div");
+    modal.id = "ticketWorkflowDialog";
+    modal.className = "ticket-workflow-backdrop";
+    modal.innerHTML = `<section class="ticket-workflow-dialog" role="dialog" aria-modal="true" aria-labelledby="ticketWorkflowTitle"><header><span><i data-lucide="${isHandover ? "arrow-right-left" : "clock-alert"}"></i></span><div><small>Maintenance workflow</small><h2 id="ticketWorkflowTitle">${isHandover ? "Hand over unfinished work" : "Report a work delay"}</h2><p>${isHandover ? "The complete assignment history will remain in the ticket timeline." : "The requesting department will see this delay and its reason."}</p></div><button type="button" onclick="closeTicketWorkflowDialog()"><i data-lucide="x"></i></button></header><form onsubmit="submitTicketWorkflow(event, '${kind}')"><div>${isHandover ? `<label><span>Replacement engineer</span><select name="target_username">${options}</select></label>` : ""}<label><span>Reason</span><textarea name="reason" minlength="3" maxlength="500" required placeholder="${isHandover ? "Shift end, leave or handover details" : "Parts delay, access issue or expected next step"}"></textarea></label><p id="ticketWorkflowError"></p></div><footer><button type="button" onclick="closeTicketWorkflowDialog()">Cancel</button><button class="is-primary" type="submit"><i data-lucide="check"></i> ${isHandover ? "Complete handover" : "Notify department"}</button></footer></form></section>`;
+    document.body.appendChild(modal);
+    window.lucide?.createIcons();
+    modal.querySelector("textarea")?.focus();
+}
+
+async function submitTicketWorkflow(event, kind) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('[type="submit"]');
+    const error = document.getElementById("ticketWorkflowError");
+    const data = new FormData(form);
+    try {
+        button.disabled = true;
+        error.textContent = "";
+        const payload = { reason: data.get("reason") };
+        if (kind === "handover") payload.target_username = data.get("target_username") || null;
+        const response = await fetch(`/api/engineer/ticket/${currentTicketId}/${kind}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || `Unable to ${kind} this call.`);
+        closeTicketWorkflowDialog();
+        BioTrackToast.success(kind === "handover" ? "Handover completed" : "Delay reported", kind === "handover" ? (result.assigned_to_name ? `${result.assigned_to_name} now owns the call.` : "The engineering head has been notified because no replacement has capacity.") : "The requesting department has been notified.");
+        await loadTicket();
+    } catch (exception) {
+        error.textContent = exception.message;
+        button.disabled = false;
+    }
 }
 // ==========================================
 // SAVE TICKET

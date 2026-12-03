@@ -22,7 +22,11 @@ CREATE TABLE IF NOT EXISTS users (
     mfa_secret TEXT,
     mfa_pending_secret TEXT,
     unavailable_on DATE,
-    availability_note TEXT
+    unavailable_from TIMESTAMP,
+    unavailable_until TIMESTAMP,
+    availability_type TEXT,
+    availability_note TEXT,
+    dispatch_capacity INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -250,6 +254,14 @@ CREATE TABLE IF NOT EXISTS requests (
     status TEXT DEFAULT 'Open',
     assigned_to_username TEXT,
     assigned_to_name TEXT,
+    assigned_at TIMESTAMP,
+    assignment_due_at TIMESTAMP,
+    accepted_at TIMESTAMP,
+    assignment_count INTEGER NOT NULL DEFAULT 0,
+    escalation_count INTEGER NOT NULL DEFAULT 0,
+    handover_count INTEGER NOT NULL DEFAULT 0,
+    last_escalated_at TIMESTAMP,
+    last_assigned_username TEXT,
     call_received_datetime TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     engineer_start_datetime TIMESTAMP,
     fixed_datetime TIMESTAMP,

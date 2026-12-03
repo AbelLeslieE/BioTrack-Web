@@ -3,7 +3,7 @@
 # ==========================================
 
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import func, inspect
+from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Session
 from fastapi import Depends
 
@@ -13,10 +13,12 @@ from backend.models.device import Device
 from backend.models.user import User
 from backend.models.asset import Asset
 from backend.models.inventory import Inventory
+from backend.models.maintenance_event import MaintenanceEvent
 from backend.models.pm_schedule import PMSchedule
 from backend.models.asset_relocation_request import AssetRelocationRequest
 from backend.models.ward_boy_task import WardBoyTask
 from backend.auth import get_current_user, require_roles
+from backend.services.engineer_dispatch import escalate_overdue_critical_calls
 
 from datetime import date, datetime, timedelta
 
@@ -357,6 +359,12 @@ def notification_feed(
     active_statuses = {"Open", "Assigned", "In Progress", "Awaiting Parts"}
     items: list[dict] = []
 
+    if role in {"manager", "admin", "bme", "electrical", "it"}:
+        dispatch_team = {"bme": "Biomedical", "electrical": "Electrical", "it": "IT"}.get(role)
+        escalated = escalate_overdue_critical_calls(db, dispatch_team)
+        if escalated:
+            db.commit()
+
     def add_item(
         notification_id: str,
         kind: str,
@@ -411,23 +419,66 @@ def notification_feed(
                 task.accepted_at or task.requested_at,
             )
     elif role == "user":
+        owner_filter = Request.created_by == current_user.username
+        if current_user.department:
+            owner_filter = or_(owner_filter, Request.department == current_user.department)
         requests = (
             db.query(Request)
-            .filter(Request.created_by == current_user.username)
+            .filter(owner_filter)
             .order_by(Request.id.desc())
             .limit(10)
             .all()
         )
+        latest_events = {}
+        if requests and inspect(db.get_bind()).has_table("maintenance_events"):
+            for event in (
+                db.query(MaintenanceEvent)
+                .filter(MaintenanceEvent.request_id.in_([request.id for request in requests]))
+                .order_by(MaintenanceEvent.occurred_at.asc(), MaintenanceEvent.id.asc())
+                .all()
+            ):
+                latest_events[event.request_id] = event
         for request in requests:
             priority = "critical" if (request.priority or "").lower() == "critical" else "info"
+            latest_event = latest_events.get(request.id)
+            if latest_event and latest_event.event_type == "call_delayed":
+                stage = "Work delayed"
+                message = latest_event.note or "The engineer reported a delay."
+                created_at = latest_event.occurred_at
+                priority = "warning"
+            elif request.status == "Awaiting Verification":
+                stage = "Repair completed"
+                message = "The repair is ready for department verification."
+                created_at = request.fixed_datetime
+            elif request.status == "In Progress":
+                stage = "Engineer arrived"
+                message = f"{request.assigned_to_name or 'The engineer'} has started work."
+                created_at = request.engineer_start_datetime
+            elif request.accepted_at:
+                stage = "Call accepted"
+                message = f"{request.assigned_to_name or 'The assigned engineer'} accepted the call."
+                created_at = request.accepted_at
+            elif request.status == "Assigned":
+                stage = "Engineer assigned"
+                message = f"Assigned to {request.assigned_to_name or 'an engineer'}."
+                created_at = request.assigned_at
+            elif (request.escalation_count or 0) > 0:
+                stage = "Assignment delayed"
+                message = "No qualified engineer currently has capacity; the engineering head was notified."
+                created_at = request.last_escalated_at
+                priority = "critical"
+            else:
+                stage = request.status or "Open"
+                message = f"{request.equipment_name or 'Equipment'} in {request.department or current_user.department or 'your department'}."
+                created_at = request.call_received_datetime
             add_item(
-                f"request:{request.id}:{request.status}",
+                f"request:{request.id}:{stage}:{created_at}",
                 "request",
-                f"{request.ticket_number or 'Maintenance request'} · {request.status or 'Open'}",
-                f"{request.equipment_name or 'Equipment'} in {request.department or current_user.department or 'your department'}.",
+                f"{request.ticket_number or 'Maintenance request'} · {stage}",
+                message,
                 "myRequests",
                 priority,
-                request.fixed_datetime or request.engineer_start_datetime or request.call_received_datetime,
+                created_at,
             )
 
         request_ids = [request.id for request in requests]
@@ -507,6 +558,26 @@ def notification_feed(
             inventory_query = inventory_query.filter(Inventory.service_team == service_team)
             asset_query = asset_query.filter(Asset.service_team == service_team)
 
+        if role in {"bme", "electrical", "it"}:
+            assigned_calls = (
+                request_query
+                .filter(Request.assigned_to_username == current_user.username, Request.status.in_(active_statuses))
+                .order_by(Request.assigned_at.desc(), Request.id.desc())
+                .limit(10)
+                .all()
+            )
+            for request in assigned_calls:
+                stage = "Accepted" if request.accepted_at else "Action required"
+                add_item(
+                    f"engineer-assignment:{request.id}:{request.assignment_count}:{stage}",
+                    "engineer-assignment",
+                    f"{stage} · {request.ticket_number or f'#{request.id}'}",
+                    f"{request.priority or 'Normal'} call for {request.equipment_name or 'equipment'} in {request.department or 'the hospital'}.",
+                    "callManagement",
+                    "critical" if request.priority == "Critical" and not request.accepted_at else "warning",
+                    request.accepted_at or request.assigned_at or request.call_received_datetime,
+                )
+
         transport_query = db.query(WardBoyTask).join(Request, WardBoyTask.request_id == Request.id)
         if service_team:
             transport_query = transport_query.filter(Request.service_team == service_team)
@@ -547,15 +618,44 @@ def notification_feed(
             .all()
         )
         for request in critical_requests:
+            needs_head = request.status == "Open" and not request.assigned_to_username
             add_item(
                 f"critical-call:{request.id}:{request.status}",
                 "critical-call",
-                f"Critical call · {request.ticket_number or f'#{request.id}'}",
-                f"{request.equipment_name or 'Equipment'} is {str(request.status or 'open').lower()} in {request.department or 'an unassigned department'}.",
+                f"{'Engineering head action' if needs_head else 'Critical call'} · {request.ticket_number or f'#{request.id}'}",
+                (
+                    f"No qualified {request.service_team} engineer currently has capacity for {request.equipment_name or 'this equipment'}."
+                    if needs_head
+                    else f"{request.equipment_name or 'Equipment'} is {str(request.status or 'open').lower()} in {request.department or 'an unassigned department'}."
+                ),
                 "callManagement",
                 "critical",
                 request.engineer_start_datetime or request.call_received_datetime,
             )
+
+        if role in {"manager", "admin"}:
+            unassigned_critical = (
+                request_query
+                .filter(
+                    Request.priority == "Critical",
+                    Request.status == "Open",
+                    Request.assigned_to_username.is_(None),
+                    Request.escalation_count > 0,
+                )
+                .order_by(Request.last_escalated_at.desc())
+                .limit(10)
+                .all()
+            )
+            for request in unassigned_critical:
+                add_item(
+                    f"head-alert:{request.id}:{request.escalation_count}",
+                    "critical-unassigned",
+                    f"Engineering head action · {request.ticket_number}",
+                    f"No qualified {request.service_team} engineer has capacity for this critical call.",
+                    "callManagement",
+                    "critical",
+                    request.last_escalated_at or request.call_received_datetime,
+                )
 
         low_stock_items = (
             inventory_query

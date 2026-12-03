@@ -2,6 +2,9 @@
 # IMPORTS
 # ==========================================
 
+import asyncio
+import contextlib
+import logging
 import os
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -14,7 +17,7 @@ from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from backend.routes.dashboard_routes import router as dashboard_router
 from backend.routes.log_routes import router as log_router
-from backend.database import get_db
+from backend.database import SessionLocal, get_db
 from backend.routes.request_routes import router as request_router
 from backend.routes.auth_routes import router as auth_router
 from backend.routes.report_routes import router as report_router
@@ -39,6 +42,11 @@ from backend.auth import get_current_user, validate_auth_config
 from backend.migrations.run_all import run_all as run_release_migrations
 from backend.security_middleware import SecurityMiddleware
 from backend.storage import QR_DIRECTORY
+from backend.services.engineer_dispatch import (
+    dispatch_waiting_calls,
+    escalate_overdue_critical_calls,
+    release_unaccepted_calls_for_active_absences,
+)
 # ==========================================
 # APPLICATION
 # ==========================================
@@ -54,6 +62,46 @@ app = FastAPI(
     title="BioTrack Web",
     version="1.0.0"
 )
+
+logger = logging.getLogger(__name__)
+dispatch_monitor_task = None
+
+
+async def _monitor_engineer_dispatch() -> None:
+    """Keep escalation and waiting queues moving while the web service is awake."""
+    while True:
+        await asyncio.sleep(30)
+        db = SessionLocal()
+        try:
+            release_unaccepted_calls_for_active_absences(db)
+            escalate_overdue_critical_calls(db)
+            for service_team in ("Biomedical", "Electrical", "IT"):
+                dispatch_waiting_calls(db, service_team)
+            db.commit()
+        except asyncio.CancelledError:
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            logger.exception("Automatic engineer dispatch monitor failed")
+        finally:
+            db.close()
+
+
+@app.on_event("startup")
+async def start_dispatch_monitor() -> None:
+    global dispatch_monitor_task
+    dispatch_monitor_task = asyncio.create_task(_monitor_engineer_dispatch())
+
+
+@app.on_event("shutdown")
+async def stop_dispatch_monitor() -> None:
+    global dispatch_monitor_task
+    if dispatch_monitor_task:
+        dispatch_monitor_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await dispatch_monitor_task
+        dispatch_monitor_task = None
 
 allowed_hosts = [host.strip() for host in os.getenv("ALLOWED_HOSTS", "").split(",") if host.strip()]
 if allowed_hosts:

@@ -194,6 +194,7 @@ function showRegisterUser() {
                         <label><span>Username</span><input id="newUsername" minlength="3" maxlength="80" autocomplete="username" placeholder="e.g. anjali.thomas" required></label>
                         <label><span>Department</span><select id="newDept" required>${renderHospitalDepartmentOptions(currentUser?.department)}</select></label>
                         <label><span>Access role</span><select id="newRole" required><option value="">Select a role</option><option value="Manager">Administrator</option><option value="BME">Biomedical Engineer</option><option value="Electrical">Electrical Engineer</option><option value="IT">IT Department</option><option value="User">Department User</option><option value="WardBoy">Ward Boy</option><option value="CentralStore">Central Store</option><option value="Business">Business Office</option></select></label>
+                        <label id="dispatchCapacityField" hidden><span>Active call capacity</span><input id="newDispatchCapacity" type="number" min="1" max="10" value="${Number(currentUser?.dispatch_capacity || 1)}" required><small>Maximum calls this engineer may own at the same time.</small></label>
                         <label><span>Email address</span><input id="newEmail" type="email" autocomplete="email" placeholder="name@hospital.org" required></label>
                         <label><span>Phone number</span><input id="newPhone" type="tel" autocomplete="tel" placeholder="10-digit mobile number" required></label>
                         <label class="user-password-field"><span>${currentUser ? "New password" : "Password"}</span><div><input id="newPassword" type="password" minlength="12" maxlength="72" autocomplete="new-password" placeholder="${currentUser ? "Leave blank to keep current" : "At least 12 characters"}" ${currentUser ? "" : "required"}><button type="button" onclick="toggleUserPassword()" aria-label="Show password"><i data-lucide="eye"></i></button></div><small>${currentUser ? "Only enter a password if it needs to change." : "Use 12–72 characters."}</small></label>
@@ -226,6 +227,8 @@ function syncServiceRoleDepartment() {
     const roleSelect = document.getElementById("newRole");
     const departmentSelect = document.getElementById("newDept");
     if (!roleSelect || !departmentSelect) return;
+    const capacityField = document.getElementById("dispatchCapacityField");
+    if (capacityField) capacityField.hidden = !["BME", "Electrical", "IT"].includes(roleSelect.value);
     const lockedDepartment = roleSelect.value === "WardBoy"
         ? "Hospital Support Services"
         : roleSelect.value === "CentralStore" ? "Central Store"
@@ -274,7 +277,7 @@ async function registerUser() {
     if (saveButton) saveButton.disabled = true;
     const wasEditing = Boolean(editingUserId);
     try {
-        const payload = { name: newName.value.trim(), department: newDept.value.trim(), role: newRole.value, email: newEmail.value.trim(), phone: newPhone.value.trim(), username: newUsername.value.trim(), password: newPassword.value, is_active: document.getElementById("newAccountStatus")?.value !== "disabled", reset_mfa: Boolean(document.getElementById("resetUserMfa")?.checked) };
+        const payload = { name: newName.value.trim(), department: newDept.value.trim(), role: newRole.value, email: newEmail.value.trim(), phone: newPhone.value.trim(), username: newUsername.value.trim(), password: newPassword.value, is_active: document.getElementById("newAccountStatus")?.value !== "disabled", reset_mfa: Boolean(document.getElementById("resetUserMfa")?.checked), dispatch_capacity: Number(document.getElementById("newDispatchCapacity")?.value || 1) };
         const response = await fetch(editingUserId ? `/api/users/${editingUserId}` : "/api/users/register", { method: editingUserId ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {

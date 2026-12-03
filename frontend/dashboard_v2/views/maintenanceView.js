@@ -80,6 +80,12 @@ function renderMaintenance() {
                 <article class="maintenance-metric is-green"><span class="maintenance-metric-icon"><i data-lucide="circle-check-big"></i></span><div><small>Completed</small><strong id="completedCalls">0</strong><em>Resolved and closed calls</em></div></article>
             </section>
 
+            <section class="dispatch-performance" aria-label="Dispatch performance">
+                <header><div><span class="maintenance-section-kicker"><i data-lucide="chart-no-axes-combined"></i> Last 30 days</span><h2>Dispatch performance</h2><p>Assignment, response and workload indicators calculated from the maintenance timeline.</p></div><span id="dispatchReassignmentSummary">Loading patterns…</span></header>
+                <div class="dispatch-timing-grid"><article><small>Average assignment</small><strong id="averageAssignmentTime">—</strong></article><article><small>Average acceptance</small><strong id="averageAcceptanceTime">—</strong></article><article><small>Average arrival</small><strong id="averageArrivalTime">—</strong></article><article><small>Average repair</small><strong id="averageRepairTime">—</strong></article></div>
+                <div id="dispatchWorkload" class="dispatch-workload"><p>Loading engineer workload…</p></div>
+            </section>
+
             <section class="maintenance-workspace">
                 <header class="maintenance-workspace-header">
                     <div><span class="maintenance-section-kicker"><i data-lucide="list-filter"></i> Service request queue</span><h2>Maintenance calls</h2><p id="maintenanceResultsSummary">Loading service requests…</p></div>
@@ -144,13 +150,15 @@ async function loadMaintenanceData({ silent = false } = {}) {
     refreshButton?.classList.add("is-loading");
     if (refreshButton) refreshButton.disabled = true;
     try {
-        const [response, techniciansResponse] = await Promise.all([
+        const [response, techniciansResponse, performanceResponse] = await Promise.all([
             fetch("/api/engineer/maintenance", { headers: { Accept: "application/json" } }),
             fetch("/api/engineer/technicians", { headers: { Accept: "application/json" } }),
+            fetch("/api/engineer/performance?days=30", { headers: { Accept: "application/json" } }),
         ]);
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || "Unable to load maintenance data.");
         maintenanceTechnicians = techniciansResponse.ok ? await techniciansResponse.json() : [];
+        if (performanceResponse.ok) renderDispatchPerformance(await performanceResponse.json());
         maintenanceCalls = Array.isArray(data.calls) ? data.calls : [];
         updateMaintenanceMetrics(data);
         populateMaintenanceFilters(maintenanceCalls);
@@ -164,6 +172,38 @@ async function loadMaintenanceData({ silent = false } = {}) {
         refreshButton?.classList.remove("is-loading");
         if (refreshButton) refreshButton.disabled = false;
     }
+}
+
+function dispatchDuration(hours) {
+    const value = Number(hours || 0);
+    if (!value) return "No data";
+    if (value < 1) return `${Math.round(value * 60)} min`;
+    return `${value.toFixed(value >= 10 ? 0 : 1)} h`;
+}
+
+function renderDispatchPerformance(data) {
+    const summary = data?.summary || {};
+    const timings = {
+        averageAssignmentTime: summary.average_assignment_hours,
+        averageAcceptanceTime: summary.average_acceptance_hours,
+        averageArrivalTime: summary.average_arrival_hours,
+        averageRepairTime: summary.average_repair_hours,
+    };
+    Object.entries(timings).forEach(([id, value]) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = dispatchDuration(value);
+    });
+    const pattern = document.getElementById("dispatchReassignmentSummary");
+    if (pattern) pattern.textContent = `${Number(summary.reassigned_calls || 0)} reassigned · ${Number(summary.escalations || 0)} escalated · ${Number(summary.handovers || 0)} handed over`;
+    const workload = document.getElementById("dispatchWorkload");
+    if (!workload) return;
+    const engineers = Array.isArray(data?.workload) ? data.workload : [];
+    workload.innerHTML = engineers.length ? engineers.map(engineer => {
+        const capacity = Math.max(1, Number(engineer.capacity || 1));
+        const active = Number(engineer.active_calls || 0);
+        const percentage = Math.min(100, Math.round(active / capacity * 100));
+        return `<article><div><span>${escapeHTML(engineer.name)}</span><small>${escapeHTML(engineer.service_team || "Engineering")} · ${escapeHTML(engineer.status || "Available")}</small></div><strong>${active}/${capacity}</strong><div class="dispatch-capacity-bar"><i style="width:${percentage}%"></i></div><em>${Number(engineer.assignments || 0)} assignments · ${Number(engineer.completed || 0)} completed</em></article>`;
+    }).join("") : "<p>No active engineers are configured for this service team.</p>";
 }
 
 function updateMaintenanceMetrics(data) {

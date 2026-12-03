@@ -1,8 +1,8 @@
 import json
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query as ApiQuery
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Query, Session
 from sqlalchemy import func
@@ -11,6 +11,7 @@ from backend.auth import get_current_user, require_roles
 from backend.database import get_db
 from backend.models.asset import Asset
 from backend.models.inventory import Inventory
+from backend.models.maintenance_event import MaintenanceEvent
 from backend.models.request import Request
 from backend.models.user import User
 from backend.models.ward_boy_task import WardBoyTask
@@ -21,8 +22,12 @@ from backend.services.maintenance_timeline import (
 )
 from backend.services.engineer_dispatch import (
     BUSY_STATUSES,
+    TEAM_ROLES,
+    assign_available_engineer,
     dispatch_waiting_calls,
     engineer_availability,
+    escalate_overdue_critical_calls,
+    mark_assigned,
     team_for_engineer,
 )
 from backend.services.ward_boy_service import serialize_ward_boy_task
@@ -302,6 +307,16 @@ def get_ticket(
         "status": ticket.status,
         "assigned_to_username": ticket.assigned_to_username or "",
         "assigned_to_name": ticket.assigned_to_name or "",
+        "assigned_at": ticket.assigned_at,
+        "assignment_due_at": ticket.assignment_due_at,
+        "accepted_at": ticket.accepted_at,
+        "assignment_count": ticket.assignment_count or 0,
+        "escalation_count": ticket.escalation_count or 0,
+        "handover_count": ticket.handover_count or 0,
+        "can_accept": bool(
+            ticket.assigned_to_username == getattr(current_user, "username", None) and ticket.accepted_at is None
+        ),
+        "can_handover": bool(ticket.assigned_to_username == getattr(current_user, "username", None)),
         "issue": ticket.problem_category,
         "description": ticket.failure_description,
         "received": ticket.call_received_datetime.strftime("%d %b %Y %I:%M %p")
@@ -332,10 +347,22 @@ def mark_ticket_viewed(
     ticket = _calls_for_team(db, current_user).filter(Request.id == ticket_id).first()
     if not ticket:
         raise HTTPException(status_code=404, detail="Maintenance call not found.")
+    changed = False
     if not has_maintenance_event(ticket, "ticket_viewed"):
         record_maintenance_event(db, ticket, "ticket_viewed", current_user)
+        changed = True
+    if (
+        ticket.assigned_to_username == current_user.username
+        and ticket.accepted_at is None
+        and ticket.status == "Assigned"
+    ):
+        # Viewing acknowledges the escalation timer; accepting remains a
+        # separate, explicit engineer action for department notifications.
+        ticket.assignment_due_at = None
+        changed = True
+    if changed:
         db.commit()
-    return {"success": True}
+    return {"success": True, "accepted_at": ticket.accepted_at}
 
 
 @router.get("/maintenance")
@@ -363,6 +390,11 @@ def get_maintenance(
                 "status": call.status,
                 "assigned_to_username": call.assigned_to_username or "",
                 "assigned_to_name": call.assigned_to_name or "",
+                "assigned_at": call.assigned_at,
+                "accepted_at": call.accepted_at,
+                "assignment_due_at": call.assignment_due_at,
+                "escalation_count": call.escalation_count or 0,
+                "handover_count": call.handover_count or 0,
                 "priority": call.priority,
                 "downtime": call.final_downtime_hours or 0,
                 "issue": call.problem_category,
@@ -393,8 +425,22 @@ class AssignmentUpdate(BaseModel):
 
 
 class AvailabilityUpdate(BaseModel):
-    absent_today: bool
+    available: bool = False
+    # Kept for older clients while the range-based form rolls out.
+    absent_today: bool | None = None
+    unavailable_from: datetime | None = None
+    unavailable_until: datetime | None = None
+    absence_type: str = Field(default="Annual leave", max_length=60)
     note: str = Field(default="", max_length=300)
+
+
+class HandoverRequest(BaseModel):
+    target_username: str | None = None
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class DelayRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
 
 
 @router.get("/availability")
@@ -415,6 +461,8 @@ def refresh_automatic_dispatch(
     service_team = team_for_engineer(current_user)
     if not service_team:
         raise HTTPException(status_code=403, detail="Automatic dispatch is only available to engineers.")
+    escalated = escalate_overdue_critical_calls(db, service_team)
+    db.flush()
     assigned = dispatch_waiting_calls(db, service_team)
     db.commit()
     return {
@@ -426,6 +474,7 @@ def refresh_automatic_dispatch(
             }
             for request, engineer in assigned
         ],
+        "escalated": escalated,
     }
 
 
@@ -439,9 +488,40 @@ def update_engineer_availability(
         raise HTTPException(status_code=403, detail="Only engineers can change their own availability.")
 
     released = []
-    if payload.absent_today:
-        current_user.unavailable_on = date.today()
-        current_user.availability_note = payload.note.strip() or "Absent today"
+    restore_availability = payload.available or payload.absent_today is False
+    legacy_day_absence = payload.absent_today is True and not payload.unavailable_from
+    absence_from = payload.unavailable_from
+    absence_until = payload.unavailable_until
+    absence_type = payload.absence_type
+    if legacy_day_absence:
+        absence_from = datetime.combine(date.today(), datetime.min.time())
+        absence_until = datetime.combine(date.today(), datetime.max.time())
+        absence_type = "Other"
+
+    if restore_availability:
+        current_user.unavailable_on = None
+        current_user.unavailable_from = None
+        current_user.unavailable_until = None
+        current_user.availability_type = None
+        current_user.availability_note = None
+    else:
+        if not absence_from or not absence_until:
+            raise HTTPException(status_code=422, detail="Select both the absence start and end time.")
+        if absence_until <= absence_from:
+            raise HTTPException(status_code=422, detail="Absence end must be after its start.")
+        if absence_until <= datetime.now():
+            raise HTTPException(status_code=422, detail="Absence end must be in the future.")
+        allowed_types = {"Half-day", "Annual leave", "Training", "Emergency leave", "Other"}
+        if absence_type not in allowed_types:
+            raise HTTPException(status_code=422, detail="Select a valid absence type.")
+        current_user.unavailable_on = None
+        current_user.unavailable_from = absence_from
+        current_user.unavailable_until = absence_until
+        current_user.availability_type = absence_type
+        current_user.availability_note = payload.note.strip() or absence_type
+        current_user.unavailable_on = date.today() if legacy_day_absence else None
+
+    if not restore_availability and absence_from <= datetime.now() <= absence_until:
         pending = (
             db.query(Request)
             .filter(
@@ -457,15 +537,16 @@ def update_engineer_availability(
                 ticket,
                 "engineer_reassigned",
                 current_user,
-                f"{current_user.name or current_user.username} marked absent; call returned to dispatch.",
+                f"{current_user.name or current_user.username} started {absence_type.lower()}; call returned to dispatch.",
             )
+            ticket.last_assigned_username = current_user.username
             ticket.assigned_to_username = None
             ticket.assigned_to_name = None
+            ticket.assigned_at = None
+            ticket.assignment_due_at = None
+            ticket.accepted_at = None
             ticket.status = "Open"
             released.append(ticket.ticket_number)
-    else:
-        current_user.unavailable_on = None
-        current_user.availability_note = None
 
     db.flush()
     service_team = team_for_engineer(current_user)
@@ -476,6 +557,108 @@ def update_engineer_availability(
         "released_calls": released,
         "automatically_assigned": [ticket.ticket_number for ticket, _ in reassigned],
     }
+
+
+@router.post("/ticket/{ticket_id}/accept")
+def accept_ticket(
+    ticket_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ticket = _calls_for_team(db, current_user).filter(Request.id == ticket_id).with_for_update().first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Maintenance call not found.")
+    if ticket.assigned_to_username != current_user.username:
+        raise HTTPException(status_code=403, detail="Only the assigned engineer can accept this call.")
+    if ticket.accepted_at is None:
+        ticket.accepted_at = datetime.now()
+        ticket.assignment_due_at = None
+        record_maintenance_event(db, ticket, "call_accepted", current_user, "Engineer accepted the call.", ticket.accepted_at)
+        db.commit()
+    return {"success": True, "accepted_at": ticket.accepted_at, "status": ticket.status}
+
+
+@router.post("/ticket/{ticket_id}/handover")
+def handover_ticket(
+    ticket_id: int,
+    payload: HandoverRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ticket = _calls_for_team(db, current_user).filter(Request.id == ticket_id).with_for_update().first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Maintenance call not found.")
+    if current_user.role != "Manager" and ticket.assigned_to_username != current_user.username:
+        raise HTTPException(status_code=403, detail="Only the assigned engineer can hand over this call.")
+    if ticket.status not in BUSY_STATUSES:
+        raise HTTPException(status_code=409, detail="Only an active assigned call can be handed over.")
+
+    previous_username = ticket.assigned_to_username
+    previous_name = ticket.assigned_to_name or previous_username or "Previous engineer"
+    target = None
+    if payload.target_username:
+        if payload.target_username == previous_username:
+            raise HTTPException(status_code=422, detail="Select a different engineer for the handover.")
+        target = db.query(User).filter(User.username == payload.target_username, User.is_active.is_(True)).first()
+        if not target or team_for_engineer(target) != ticket.service_team:
+            raise HTTPException(status_code=422, detail="Select an engineer from the same service team.")
+        availability = engineer_availability(db, target, exclude_request_id=ticket.id)
+        if not availability["available"]:
+            raise HTTPException(status_code=409, detail=f"{target.name or target.username} is {availability['status'].lower()}.")
+
+    ticket.handover_count = int(ticket.handover_count or 0) + 1
+    ticket.last_assigned_username = previous_username
+    record_maintenance_event(
+        db,
+        ticket,
+        "handover_completed",
+        current_user,
+        f"{previous_name} handed over the work. Reason: {payload.reason.strip()}",
+    )
+    ticket.assigned_to_username = None
+    ticket.assigned_to_name = None
+    ticket.assigned_at = None
+    ticket.accepted_at = None
+    ticket.assignment_due_at = None
+    ticket.status = "Open"
+
+    if target:
+        mark_assigned(ticket, target, db, f"Handover assigned to {target.name or target.username}.")
+    else:
+        target = assign_available_engineer(db, ticket, {previous_username} if previous_username else set())
+    if not target:
+        record_maintenance_event(
+            db,
+            ticket,
+            "critical_unassigned" if ticket.priority == "Critical" else "engineer_reassigned",
+            current_user,
+            "No replacement engineer currently has capacity; the call is waiting for the engineering head.",
+        )
+    db.commit()
+    return {
+        "success": True,
+        "status": ticket.status,
+        "assigned_to_username": ticket.assigned_to_username or "",
+        "assigned_to_name": ticket.assigned_to_name or "",
+        "requires_head_action": target is None,
+    }
+
+
+@router.post("/ticket/{ticket_id}/delay")
+def report_ticket_delay(
+    ticket_id: int,
+    payload: DelayRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ticket = _calls_for_team(db, current_user).filter(Request.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Maintenance call not found.")
+    if current_user.role != "Manager" and ticket.assigned_to_username != current_user.username:
+        raise HTTPException(status_code=403, detail="Only the assigned engineer can report a delay.")
+    record_maintenance_event(db, ticket, "call_delayed", current_user, payload.reason.strip())
+    db.commit()
+    return {"success": True, "message": "The department has been notified of the delay."}
 
 
 @router.get("/technicians")
@@ -504,6 +687,82 @@ def list_technicians(
     ]
 
 
+@router.get("/performance")
+def engineer_performance(
+    days: int = ApiQuery(default=30, ge=7, le=365),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Dispatch timing, workload balance and reassignment indicators."""
+    cutoff = datetime.now() - timedelta(days=days)
+    calls_query = _calls_for_team(db, current_user).filter(Request.call_received_datetime >= cutoff)
+    calls = calls_query.all()
+
+    def average_hours(pairs: list[tuple[datetime | None, datetime | None]]) -> float:
+        values = [
+            (end - start).total_seconds() / 3600
+            for start, end in pairs
+            if start is not None and end is not None and end >= start
+        ]
+        return round(sum(values) / len(values), 2) if values else 0
+
+    team = _service_team_for(current_user)
+    engineer_query = db.query(User).filter(User.role.in_(("BME", "Electrical", "IT")), User.is_active.is_(True))
+    if team:
+        engineer_query = engineer_query.filter(User.role == TEAM_ROLES[team])
+    engineers = engineer_query.order_by(User.name.asc()).all()
+
+    event_counts = dict(
+        db.query(MaintenanceEvent.actor_username, func.count(MaintenanceEvent.id))
+        .filter(
+            MaintenanceEvent.event_type == "engineer_assigned",
+            MaintenanceEvent.occurred_at >= cutoff,
+            MaintenanceEvent.actor_username.is_not(None),
+        )
+        .group_by(MaintenanceEvent.actor_username)
+        .all()
+    )
+    workload = []
+    for engineer in engineers:
+        relevant = [call for call in calls if call.assigned_to_username == engineer.username]
+        availability = engineer_availability(db, engineer)
+        workload.append({
+            "username": engineer.username,
+            "name": engineer.name or engineer.username,
+            "service_team": team_for_engineer(engineer),
+            "active_calls": availability["active_calls"],
+            "capacity": availability["capacity"],
+            "assignments": int(event_counts.get(engineer.username, 0)),
+            "completed": sum(call.status in {"Awaiting Verification", "Completed", "Closed"} for call in relevant),
+            "status": availability["status"],
+        })
+
+    return {
+        "period_days": days,
+        "summary": {
+            "average_assignment_hours": average_hours([(call.call_received_datetime, call.assigned_at) for call in calls]),
+            "average_acceptance_hours": average_hours([(call.assigned_at, call.accepted_at) for call in calls]),
+            "average_arrival_hours": average_hours([(call.accepted_at or call.assigned_at, call.engineer_start_datetime) for call in calls]),
+            "average_repair_hours": average_hours([(call.engineer_start_datetime, call.fixed_datetime) for call in calls]),
+            "reassigned_calls": sum((call.assignment_count or 0) > 1 for call in calls),
+            "escalations": sum(call.escalation_count or 0 for call in calls),
+            "handovers": sum(call.handover_count or 0 for call in calls),
+        },
+        "workload": workload,
+        "repeated_reassignments": [
+            {
+                "id": call.id,
+                "ticket": call.ticket_number,
+                "assignments": call.assignment_count or 0,
+                "escalations": call.escalation_count or 0,
+                "handovers": call.handover_count or 0,
+            }
+            for call in calls
+            if (call.assignment_count or 0) > 1 or (call.escalation_count or 0) or (call.handover_count or 0)
+        ],
+    }
+
+
 @router.patch("/ticket/{ticket_id}/assignment")
 def assign_ticket(
     ticket_id: int,
@@ -530,21 +789,20 @@ def assign_ticket(
                 status_code=409,
                 detail=f"{technician.name or technician.username} is currently {availability['status'].lower()}.",
             )
-        ticket.assigned_to_username = technician.username
-        ticket.assigned_to_name = technician.name or technician.username
-        record_maintenance_event(
-            db,
-            ticket,
-            "engineer_assigned",
-            current_user,
-            f"Assigned to {technician.name or technician.username}.",
-        )
-        if ticket.status == "Open":
-            ticket.status = "Assigned"
+        if ticket.assigned_to_username != technician.username:
+            mark_assigned(
+                ticket,
+                technician,
+                db,
+                f"Assigned to {technician.name or technician.username} by {current_user.name or current_user.username}.",
+            )
     else:
         previous_name = ticket.assigned_to_name or ticket.assigned_to_username
         ticket.assigned_to_username = None
         ticket.assigned_to_name = None
+        ticket.assigned_at = None
+        ticket.accepted_at = None
+        ticket.assignment_due_at = None
         if ticket.status == "Assigned":
             ticket.status = "Open"
         if previous_name:
@@ -586,6 +844,13 @@ def update_ticket(
             status_code=422,
             detail="Use Complete Repair, then let the department verify and close the call.",
         )
+    if (
+        payload.start_work
+        and current_user.role != "Manager"
+        and ticket.assigned_to_username
+        and ticket.assigned_to_username != current_user.username
+    ):
+        raise HTTPException(status_code=403, detail="Only the assigned engineer can start this repair.")
 
     selected_parts = _normalise_spare_parts(payload.spare_parts)
     saved_parts = _saved_spare_parts(ticket.spare_parts)
@@ -608,6 +873,7 @@ def update_ticket(
         if completing:
             _consume_reserved_parts(ticket, selected_parts, items_by_id)
 
+    previous_status = ticket.status
     ticket.engineer_notes = payload.engineer_notes
     ticket.work_done = payload.work_done
     ticket.service_cost = round(payload.service_cost, 2)
@@ -617,16 +883,26 @@ def update_ticket(
     if payload.start_work and not ticket.assigned_to_username and current_user.role != "Manager":
         ticket.assigned_to_username = current_user.username
         ticket.assigned_to_name = current_user.name or current_user.username
+        ticket.assigned_at = datetime.now()
+        ticket.assignment_count = int(ticket.assignment_count or 0) + 1
+        record_maintenance_event(db, ticket, "engineer_assigned", current_user, "Engineer claimed this unassigned call.", ticket.assigned_at)
 
-    if ticket.status == "In Progress" and ticket.engineer_start_datetime is None:
-        ticket.engineer_start_datetime = datetime.now()
+    if payload.start_work and ticket.accepted_at is None:
+        ticket.accepted_at = datetime.now()
+        ticket.assignment_due_at = None
+        record_maintenance_event(db, ticket, "call_accepted", current_user, "Engineer accepted and started the call.", ticket.accepted_at)
+
+    if ticket.status == "In Progress" and previous_status != "In Progress":
+        arrived_at = datetime.now()
+        if ticket.engineer_start_datetime is None:
+            ticket.engineer_start_datetime = arrived_at
         record_maintenance_event(
             db,
             ticket,
             "engineer_arrived",
             current_user,
             "Engineer started work at the department.",
-            ticket.engineer_start_datetime,
+            arrived_at,
         )
     if ticket.status in {"Awaiting Verification", "Completed", "Closed"} and ticket.fixed_datetime is None:
         ticket.fixed_datetime = datetime.now()
