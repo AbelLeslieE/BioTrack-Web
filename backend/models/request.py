@@ -4,7 +4,8 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String, Text
+from sqlalchemy.orm import relationship
 
 from backend.models.base import Base
 
@@ -84,4 +85,21 @@ class Request(Base):
     parts_reserved = Column(Boolean, nullable=False, default=False)
 
     parts_cost = Column(Float, nullable=False, default=0)
+
+    # Non-inventory repair charges (external service, labour, travel, etc.).
+    service_cost = Column(Float, nullable=False, default=0)
+
+    # A repair is not closed until the requesting department confirms it.
+    verification_status = Column(String, nullable=False, default="Not Required")
+    verification_note = Column(Text)
+    verified_at = Column(DateTime)
+    reopened_at = Column(DateTime)
+    reopen_count = Column(Integer, nullable=False, default=0)
+
+    timeline_events = relationship(
+        "MaintenanceEvent",
+        back_populates="request",
+        cascade="all, delete-orphan",
+        order_by="MaintenanceEvent.occurred_at",
+    )
   

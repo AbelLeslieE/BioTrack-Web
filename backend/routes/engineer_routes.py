@@ -5,6 +5,7 @@ from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Query, Session
+from sqlalchemy import func
 
 from backend.auth import get_current_user, require_roles
 from backend.database import get_db
@@ -13,6 +14,17 @@ from backend.models.inventory import Inventory
 from backend.models.request import Request
 from backend.models.user import User
 from backend.models.ward_boy_task import WardBoyTask
+from backend.services.maintenance_timeline import (
+    has_maintenance_event,
+    record_maintenance_event,
+    serialize_maintenance_timeline,
+)
+from backend.services.engineer_dispatch import (
+    BUSY_STATUSES,
+    dispatch_waiting_calls,
+    engineer_availability,
+    team_for_engineer,
+)
 from backend.services.ward_boy_service import serialize_ward_boy_task
 
 
@@ -24,6 +36,7 @@ VALID_STATUSES = {
     "Awaiting Parts",
     "External Service",
     "Calibration",
+    "Awaiting Verification",
     "Completed",
     "Closed",
 }
@@ -154,13 +167,51 @@ def _parts_cost(parts: list[dict], items_by_id: dict[int, Inventory]) -> float:
     ), 2)
 
 
+def _repair_cost_summary(db: Session, ticket: Request) -> dict:
+    asset = (
+        db.query(Asset)
+        .filter(
+            (Asset.asset_code == ticket.equipment_identifier)
+            | (Asset.equipment_no == ticket.equipment_identifier)
+        )
+        .first()
+    )
+    cumulative = (
+        db.query(
+            func.coalesce(
+                func.sum(func.coalesce(Request.parts_cost, 0) + func.coalesce(Request.service_cost, 0)),
+                0,
+            )
+        )
+        .filter(
+            Request.equipment_identifier == ticket.equipment_identifier,
+            Request.fixed_datetime.is_not(None),
+        )
+        .scalar()
+        or 0
+    )
+    purchase_value = float(asset.purchase_value or 0) if asset else 0
+    threshold = round(purchase_value * 0.40, 2)
+    cumulative = round(float(cumulative), 2)
+    return {
+        "asset_purchase_value": purchase_value,
+        "cumulative_repair_cost": cumulative,
+        "replacement_threshold": threshold,
+        "replacement_recommended": bool(purchase_value > 0 and cumulative > threshold),
+    }
+
+
 @router.get("/dashboard")
 def engineer_dashboard(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    calls = _calls_for_team(db, current_user).order_by(Request.call_received_datetime.desc()).all()
-    active_statuses = {"Open", "Assigned", "In Progress", "Awaiting Parts"}
+    team_calls = _calls_for_team(db, current_user)
+    calls_query = team_calls
+    if current_user.role != "Manager":
+        calls_query = calls_query.filter(Request.assigned_to_username == current_user.username)
+    calls = calls_query.order_by(Request.call_received_datetime.desc()).all()
+    active_statuses = set(BUSY_STATUSES) | {"Open"}
     completed_today = sum(
         1
         for call in calls
@@ -172,9 +223,10 @@ def engineer_dashboard(
 
     return {
         "service_team": service_team or "All",
+        "availability": engineer_availability(db, current_user) if current_user.role != "Manager" else None,
         "assigned_calls": sum(call.status in active_statuses for call in calls),
         "in_progress": sum(call.status == "In Progress" for call in calls),
-        "critical_calls": sum(call.priority == "Critical" for call in calls),
+        "critical_calls": sum(call.priority == "Critical" and call.status in active_statuses for call in calls),
         "completed_today": completed_today,
         "online_equipment": db.query(Asset).filter(Asset.status == "Active").count(),
         "offline_equipment": db.query(Asset).filter(Asset.status == "Out of Service").count(),
@@ -262,8 +314,28 @@ def get_ticket(
         "stock_deducted": ticket.stock_deducted,
         "parts_reserved": ticket.parts_reserved,
         "parts_cost": ticket.parts_cost or 0,
+        "service_cost": ticket.service_cost or 0,
+        "total_repair_cost": round((ticket.parts_cost or 0) + (ticket.service_cost or 0), 2),
+        "verification_status": ticket.verification_status or "Not Required",
+        "timeline": serialize_maintenance_timeline(ticket),
+        **_repair_cost_summary(db, ticket),
         "ward_boy_tasks": [serialize_ward_boy_task(task, ticket) for task in ward_boy_tasks],
     }
+
+
+@router.post("/ticket/{ticket_id}/viewed")
+def mark_ticket_viewed(
+    ticket_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ticket = _calls_for_team(db, current_user).filter(Request.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Maintenance call not found.")
+    if not has_maintenance_event(ticket, "ticket_viewed"):
+        record_maintenance_event(db, ticket, "ticket_viewed", current_user)
+        db.commit()
+    return {"success": True}
 
 
 @router.get("/maintenance")
@@ -313,10 +385,97 @@ class TicketUpdate(BaseModel):
     spare_parts: list[SparePartUse] = Field(default_factory=list)
     start_work: bool = False
     complete_work: bool = False
+    service_cost: float = Field(default=0, ge=0, le=100_000_000)
 
 
 class AssignmentUpdate(BaseModel):
     username: str | None = None
+
+
+class AvailabilityUpdate(BaseModel):
+    absent_today: bool
+    note: str = Field(default="", max_length=300)
+
+
+@router.get("/availability")
+def get_engineer_availability(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in {"BME", "Electrical", "IT"}:
+        raise HTTPException(status_code=403, detail="Availability is only available to engineers.")
+    return engineer_availability(db, current_user)
+
+
+@router.post("/dispatch-waiting")
+def refresh_automatic_dispatch(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    service_team = team_for_engineer(current_user)
+    if not service_team:
+        raise HTTPException(status_code=403, detail="Automatic dispatch is only available to engineers.")
+    assigned = dispatch_waiting_calls(db, service_team)
+    db.commit()
+    return {
+        "success": True,
+        "assigned": [
+            {
+                "ticket": request.ticket_number,
+                "engineer": engineer.name or engineer.username,
+            }
+            for request, engineer in assigned
+        ],
+    }
+
+
+@router.put("/availability")
+def update_engineer_availability(
+    payload: AvailabilityUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in {"BME", "Electrical", "IT"}:
+        raise HTTPException(status_code=403, detail="Only engineers can change their own availability.")
+
+    released = []
+    if payload.absent_today:
+        current_user.unavailable_on = date.today()
+        current_user.availability_note = payload.note.strip() or "Absent today"
+        pending = (
+            db.query(Request)
+            .filter(
+                Request.assigned_to_username == current_user.username,
+                Request.status == "Assigned",
+            )
+            .with_for_update()
+            .all()
+        )
+        for ticket in pending:
+            record_maintenance_event(
+                db,
+                ticket,
+                "engineer_reassigned",
+                current_user,
+                f"{current_user.name or current_user.username} marked absent; call returned to dispatch.",
+            )
+            ticket.assigned_to_username = None
+            ticket.assigned_to_name = None
+            ticket.status = "Open"
+            released.append(ticket.ticket_number)
+    else:
+        current_user.unavailable_on = None
+        current_user.availability_note = None
+
+    db.flush()
+    service_team = team_for_engineer(current_user)
+    reassigned = dispatch_waiting_calls(db, service_team) if service_team else []
+    db.commit()
+    return {
+        **engineer_availability(db, current_user),
+        "released_calls": released,
+        "automatically_assigned": [ticket.ticket_number for ticket, _ in reassigned],
+    }
 
 
 @router.get("/technicians")
@@ -328,11 +487,19 @@ def list_technicians(
     enforced_team = _service_team_for(current_user)
     selected_team = enforced_team or service_team
     role_for_team = {"Biomedical": "BME", "Electrical": "Electrical", "IT": "IT"}.get(selected_team)
-    query = db.query(User).filter(User.role.in_(("BME", "Electrical", "IT")))
+    query = db.query(User).filter(
+        User.role.in_(("BME", "Electrical", "IT")),
+        User.is_active.is_(True),
+    )
     if role_for_team:
         query = query.filter(User.role == role_for_team)
     return [
-        {"username": user.username, "name": user.name or user.username, "service_team": _service_team_for(user)}
+        {
+            "username": user.username,
+            "name": user.name or user.username,
+            "service_team": _service_team_for(user),
+            **engineer_availability(db, user),
+        }
         for user in query.order_by(User.name.asc()).all()
     ]
 
@@ -357,15 +524,37 @@ def assign_ticket(
         technician = db.query(User).filter(User.username == payload.username).first()
         if not technician or _service_team_for(technician) != ticket.service_team:
             raise HTTPException(status_code=422, detail="Select a technician from this engineering department.")
+        availability = engineer_availability(db, technician, exclude_request_id=ticket.id)
+        if not availability["available"]:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{technician.name or technician.username} is currently {availability['status'].lower()}.",
+            )
         ticket.assigned_to_username = technician.username
         ticket.assigned_to_name = technician.name or technician.username
+        record_maintenance_event(
+            db,
+            ticket,
+            "engineer_assigned",
+            current_user,
+            f"Assigned to {technician.name or technician.username}.",
+        )
         if ticket.status == "Open":
             ticket.status = "Assigned"
     else:
+        previous_name = ticket.assigned_to_name or ticket.assigned_to_username
         ticket.assigned_to_username = None
         ticket.assigned_to_name = None
         if ticket.status == "Assigned":
             ticket.status = "Open"
+        if previous_name:
+            record_maintenance_event(
+                db,
+                ticket,
+                "engineer_reassigned",
+                current_user,
+                f"{previous_name} was removed from this call.",
+            )
     db.commit()
     return {
         "success": True,
@@ -392,11 +581,16 @@ def update_ticket(
         raise HTTPException(status_code=404, detail="Maintenance call not found.")
     if payload.status not in VALID_STATUSES:
         raise HTTPException(status_code=422, detail="Invalid maintenance status.")
+    if not payload.complete_work and payload.status in {"Awaiting Verification", "Completed", "Closed"}:
+        raise HTTPException(
+            status_code=422,
+            detail="Use Complete Repair, then let the department verify and close the call.",
+        )
 
     selected_parts = _normalise_spare_parts(payload.spare_parts)
     saved_parts = _saved_spare_parts(ticket.spare_parts)
-    next_status = "In Progress" if payload.start_work else "Completed" if payload.complete_work else payload.status
-    completing = next_status in {"Completed", "Closed"}
+    next_status = "In Progress" if payload.start_work else "Awaiting Verification" if payload.complete_work else payload.status
+    completing = next_status in {"Awaiting Verification", "Completed", "Closed"}
 
     if ticket.stock_deducted and selected_parts != saved_parts:
         raise HTTPException(
@@ -416,6 +610,7 @@ def update_ticket(
 
     ticket.engineer_notes = payload.engineer_notes
     ticket.work_done = payload.work_done
+    ticket.service_cost = round(payload.service_cost, 2)
     ticket.spare_parts = json.dumps(selected_parts)
     ticket.status = next_status
 
@@ -425,8 +620,26 @@ def update_ticket(
 
     if ticket.status == "In Progress" and ticket.engineer_start_datetime is None:
         ticket.engineer_start_datetime = datetime.now()
-    if ticket.status in {"Completed", "Closed"} and ticket.fixed_datetime is None:
+        record_maintenance_event(
+            db,
+            ticket,
+            "engineer_arrived",
+            current_user,
+            "Engineer started work at the department.",
+            ticket.engineer_start_datetime,
+        )
+    if ticket.status in {"Awaiting Verification", "Completed", "Closed"} and ticket.fixed_datetime is None:
         ticket.fixed_datetime = datetime.now()
+        ticket.verification_status = "Pending"
+        ticket.verified_at = None
+        record_maintenance_event(
+            db,
+            ticket,
+            "repair_completed",
+            current_user,
+            ticket.work_done,
+            ticket.fixed_datetime,
+        )
         if ticket.call_received_datetime:
             ticket.calculated_downtime_hours = round(
                 (ticket.fixed_datetime - ticket.call_received_datetime).total_seconds() / 3600,
@@ -435,6 +648,16 @@ def update_ticket(
             if ticket.manual_downtime_hours is None:
                 ticket.final_downtime_hours = ticket.calculated_downtime_hours
 
+    newly_assigned = []
+    if payload.complete_work:
+        db.flush()
+        newly_assigned = dispatch_waiting_calls(db, ticket.service_team)
     db.commit()
     db.refresh(ticket)
-    return {"success": True, "message": "Ticket updated successfully.", "status": ticket.status}
+    return {
+        "success": True,
+        "message": "Ticket updated successfully.",
+        "status": ticket.status,
+        **_repair_cost_summary(db, ticket),
+        "automatically_assigned": [request.ticket_number for request, _ in newly_assigned],
+    }

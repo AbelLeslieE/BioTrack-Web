@@ -224,7 +224,7 @@ function renderPM() {
 
                     <label>Equipment</label>
 
-                    <p class="pm-form-hint">Choose an asset assigned to this department. Unassigned biomedical assets are included and will be assigned when you schedule the visit.</p>
+                    <p class="pm-form-hint">Choose an asset assigned to this department. Unassigned assets from your engineering team are included and will be assigned when you schedule the visit.</p>
 
                     <select id="pmEquipment">
 
@@ -240,7 +240,7 @@ function renderPM() {
 
                 <div class="pm-form-group">
 
-                    <label>Biomedical Engineer</label>
+                    <label>Assigned Engineer</label>
 
                     <select id="pmEngineer">
 

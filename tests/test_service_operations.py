@@ -10,6 +10,8 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.models.inventory import Inventory
 from backend.models.request import Request
+from backend.models.maintenance_event import MaintenanceEvent
+from backend.models.asset import Asset
 from backend.models.user import User
 from backend.models.vendor_contract import VendorContract, VendorServiceHistory
 from backend.routes.engineer_routes import (
@@ -28,6 +30,8 @@ class ServiceOperationsTests(unittest.TestCase):
         self.engine = create_engine("sqlite:///:memory:")
         User.__table__.create(self.engine)
         Request.__table__.create(self.engine)
+        Asset.__table__.create(self.engine)
+        MaintenanceEvent.__table__.create(self.engine)
         Inventory.__table__.create(self.engine)
         VendorContract.__table__.create(self.engine)
         VendorServiceHistory.__table__.create(self.engine)

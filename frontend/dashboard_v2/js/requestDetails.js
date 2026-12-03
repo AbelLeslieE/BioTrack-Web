@@ -135,6 +135,11 @@ function populateRequestDetails(request) {
     document.getElementById("reportedDate").textContent =
         formatDateTime(request.received);
 
+    const engineerName = document.getElementById("engineerName");
+    if (engineerName) engineerName.textContent = request.assigned_to_name || "Not assigned";
+    const engineerRole = document.getElementById("engineerRole");
+    if (engineerRole) engineerRole.textContent = `${request.service_team || "Biomedical"} maintenance`;
+
     document.getElementById("engineerNotes").textContent =
         request.notes || "No engineer notes available.";
 
@@ -143,7 +148,7 @@ function populateRequestDetails(request) {
 
     document.getElementById("resolutionText").textContent =
 
-        request.status === "Completed"
+        ["Awaiting Verification", "Completed", "Closed"].includes(request.status)
 
         ? "Maintenance completed successfully."
 
@@ -152,6 +157,9 @@ function populateRequestDetails(request) {
     buildTimeline(request);
 
     buildSpareParts(request);
+
+    const verificationCard = document.getElementById("repairVerificationCard");
+    if (verificationCard) verificationCard.hidden = request.status !== "Awaiting Verification";
 
 }
 
@@ -165,65 +173,17 @@ function buildTimeline(request) {
     const timeline =
         document.getElementById("timelineContainer");
 
-    let html = "";
-
-    html += `
+    const events = Array.isArray(request.timeline) ? request.timeline : [];
+    timeline.innerHTML = events.length ? events.map(event => `
         <div class="timeline-item">
-
-            <div class="timeline-dot"></div>
-
+            <div class="timeline-dot ${event.type === "repair_verified" ? "success" : event.type === "repair_reopened" ? "warning" : "active"}"></div>
             <div>
-
-                <strong>Request Submitted</strong>
-
-                <p>${formatDateTime(request.received)}</p>
-
+                <strong>${escapeHTML(event.label || "Maintenance update")}</strong>
+                <p>${formatDateTime(event.occurred_at)}${event.actor ? ` · ${escapeHTML(event.actor)}` : ""}</p>
+                ${event.note ? `<small>${escapeHTML(event.note)}</small>` : ""}
             </div>
-
         </div>
-    `;
-
-    if (request.started) {
-
-        html += `
-            <div class="timeline-item">
-
-                <div class="timeline-dot active"></div>
-
-                <div>
-
-                    <strong>Engineer Started Work</strong>
-
-                    <p>${formatDateTime(request.started)}</p>
-
-                </div>
-
-            </div>
-        `;
-
-    }
-
-    if (request.completed) {
-
-        html += `
-            <div class="timeline-item">
-
-                <div class="timeline-dot success"></div>
-
-                <div>
-
-                    <strong>Maintenance Completed</strong>
-
-                    <p>${formatDateTime(request.completed)}</p>
-
-                </div>
-
-            </div>
-        `;
-
-    }
-
-    timeline.innerHTML = html;
+    `).join("") : "<p>No timeline events are available yet.</p>";
 
 }
 
@@ -287,3 +247,31 @@ function buildSpareParts(request) {
 
 window.initializeRequestDetails =
     initializeRequestDetails;
+
+async function submitRepairVerification(resolved) {
+    const note = document.getElementById("repairVerificationNote")?.value.trim() || "";
+    if (!resolved && !note) {
+        BioTrackToast.warning("Tell the maintenance team what remains unresolved", "Add a short note before reopening this repair.");
+        return;
+    }
+    const buttons = document.querySelectorAll(".repair-verification-actions button");
+    buttons.forEach(button => button.disabled = true);
+    try {
+        const response = await fetch(`/api/user/request-details/${encodeURIComponent(currentRequestTicket)}/verification`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ resolved, note }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || "Unable to verify this repair.");
+        BioTrackToast.success(resolved ? "Repair verified" : "Repair reopened", result.message);
+        populateRequestDetails(result.request);
+        if (window.lucide) lucide.createIcons();
+    } catch (error) {
+        BioTrackToast.error("Verification failed", error.message);
+    } finally {
+        buttons.forEach(button => button.disabled = false);
+    }
+}
+
+window.submitRepairVerification = submitRepairVerification;

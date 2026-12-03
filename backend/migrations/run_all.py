@@ -33,6 +33,8 @@ MIGRATIONS = (
     "add_native_asset_accounting",
     "add_asset_lifecycle_events",
     "add_business_controls",
+    "add_smart_maintenance_workflow",
+    "add_engineer_dispatch",
 )
 
 

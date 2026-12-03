@@ -57,7 +57,13 @@ def _maintenance_data(db: Session, asset: Asset) -> dict:
     ]
     repair_query = db.query(Request).filter(Request.equipment_identifier.in_(identifiers))
     repair_calls = repair_query.order_by(Request.call_received_datetime.desc()).all() if identifiers else []
-    completed_repairs = [item for item in repair_calls if item.status in {"Completed", "Closed"}]
+    completed_repairs = [item for item in repair_calls if item.status in {"Awaiting Verification", "Completed", "Closed"}]
+    cumulative_repair_cost = round(sum(
+        (item.parts_cost or 0) + (item.service_cost or 0)
+        for item in repair_calls
+        if item.fixed_datetime
+    ), 2)
+    replacement_threshold = round((asset.purchase_value or 0) * 0.40, 2)
 
     return {
         "last_pm_date": histories[0].completed_date if histories else None,
@@ -67,6 +73,12 @@ def _maintenance_data(db: Session, asset: Asset) -> dict:
         "open_maintenance_calls": sum(item.status not in {"Completed", "Closed"} for item in repair_calls),
         "completed_repairs": len(completed_repairs),
         "last_repair_date": completed_repairs[0].fixed_datetime if completed_repairs else None,
+        "cumulative_repair_cost": cumulative_repair_cost,
+        "replacement_threshold": replacement_threshold,
+        "replacement_recommended": bool(
+            (asset.purchase_value or 0) > 0
+            and cumulative_repair_cost > replacement_threshold
+        ),
         "pm_history": [
             {
                 "completed_date": item.completed_date,
@@ -87,6 +99,9 @@ def _maintenance_data(db: Session, asset: Asset) -> dict:
                 "work_done": item.work_done or "",
                 "engineer_notes": item.engineer_notes or "",
                 "downtime_hours": item.final_downtime_hours or 0,
+                "parts_cost": item.parts_cost or 0,
+                "service_cost": item.service_cost or 0,
+                "total_repair_cost": round((item.parts_cost or 0) + (item.service_cost or 0), 2),
             }
             for item in repair_calls[:10]
         ],

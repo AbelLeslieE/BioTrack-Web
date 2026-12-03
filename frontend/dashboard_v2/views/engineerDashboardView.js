@@ -29,15 +29,17 @@ function engineerDashboardView() {
 
         </div>
 
-        <button
-            class="primary-btn"
-            onclick="navigate('callManagement')">
-
-            <i data-lucide="clipboard-list"></i>
-
-            Open Call Management
-
-        </button>
+        <div class="engineer-header-actions">
+            <div id="engineerAvailability" class="engineer-availability is-loading">
+                <span><i data-lucide="circle-dashed"></i></span>
+                <div><small>Automatic assignment</small><strong id="engineerAvailabilityStatus">Checking availability…</strong><em id="engineerAvailabilityDetail">New calls are assigned only when you are free.</em></div>
+                <button id="engineerAvailabilityButton" type="button" onclick="toggleEngineerAbsence()" disabled>Update</button>
+            </div>
+            <button class="primary-btn" onclick="navigate('callManagement')">
+                <i data-lucide="clipboard-list"></i>
+                Open Call Management
+            </button>
+        </div>
 
     </header>
 

@@ -1773,15 +1773,17 @@ function engineerDashboardView() {
 
         </div>
 
-        <button
-            class="primary-btn"
-            onclick="navigate('callManagement')">
-
-            <i data-lucide="clipboard-list"></i>
-
-            Open Call Management
-
-        </button>
+        <div class="engineer-header-actions">
+            <div id="engineerAvailability" class="engineer-availability is-loading">
+                <span><i data-lucide="circle-dashed"></i></span>
+                <div><small>Automatic assignment</small><strong id="engineerAvailabilityStatus">Checking availability…</strong><em id="engineerAvailabilityDetail">New calls are assigned only when you are free.</em></div>
+                <button id="engineerAvailabilityButton" type="button" onclick="toggleEngineerAbsence()" disabled>Update</button>
+            </div>
+            <button class="primary-btn" onclick="navigate('callManagement')">
+                <i data-lucide="clipboard-list"></i>
+                Open Call Management
+            </button>
+        </div>
 
     </header>
 
@@ -2707,7 +2709,7 @@ function renderDepartmentPMDetail() {
       <div class="department-pm-detail-top"><span class="department-pm-detail-date">${formatDepartmentPMDate(schedule.scheduled_date)}</span><span class="department-status ${departmentPMStatusClass(schedule.status)}">${escapeDepartmentPMHtml(schedule.status)}</span></div>
       <h2>${escapeDepartmentPMHtml(schedule.equipment_name || "Department equipment")}</h2>
       <p class="department-pm-location"><i data-lucide="map-pin"></i> ${escapeDepartmentPMHtml(schedule.location || "Department location")}</p>
-      <dl class="department-pm-facts"><div><dt>Asset ID</dt><dd>${escapeDepartmentPMHtml(schedule.asset_code || "-")}</dd></div><div><dt>PM frequency</dt><dd>Every ${schedule.frequency_days || "-"} days</dd></div></dl>
+      <dl class="department-pm-facts"><div><dt>Asset ID</dt><dd>${escapeDepartmentPMHtml(schedule.asset_code || "-")}</dd></div><div><dt>Service team</dt><dd>${escapeDepartmentPMHtml(schedule.service_team || "Biomedical")}</dd></div><div><dt>PM frequency</dt><dd>Every ${schedule.frequency_days || "-"} days</dd></div></dl>
       ${schedule.remarks ? `<div class="department-pm-remarks"><strong>Engineer notes</strong><p>${escapeDepartmentPMHtml(schedule.remarks)}</p></div>` : ""}
       <div class="department-pm-response-card">
         <span>Department response</span><strong class="department-pm-response-label ${departmentPMStatusClass(response)}">${escapeDepartmentPMHtml(response)}</strong>
@@ -2720,7 +2722,7 @@ function renderDepartmentPMDetail() {
 
 function renderDepartmentPMResponseControls(schedule) {
     if (pendingDepartmentPMResponse) {
-        return `<div class="department-pm-response-form"><strong>${pendingDepartmentPMResponse} this visit</strong><textarea id="departmentPMResponseNote" maxlength="1000" placeholder="Optional note for the biomedical engineer, e.g. department busy on this date.">${escapeDepartmentPMHtml(schedule.department_response_note || "")}</textarea><div><button class="department-pm-cancel" onclick="cancelDepartmentPMResponse()">Cancel</button><button class="department-pm-confirm ${departmentPMStatusClass(pendingDepartmentPMResponse)}" onclick="submitDepartmentPMResponse()">Confirm ${pendingDepartmentPMResponse}</button></div></div>`;
+        return `<div class="department-pm-response-form"><strong>${pendingDepartmentPMResponse} this visit</strong><textarea id="departmentPMResponseNote" maxlength="1000" placeholder="${pendingDepartmentPMResponse === "Denied" ? "Explain why the date does not work so the team can reschedule." : "Optional note for the engineering team."}">${escapeDepartmentPMHtml(schedule.department_response_note || "")}</textarea><div><button class="department-pm-cancel" onclick="cancelDepartmentPMResponse()">Cancel</button><button class="department-pm-confirm ${departmentPMStatusClass(pendingDepartmentPMResponse)}" onclick="submitDepartmentPMResponse()">Confirm ${pendingDepartmentPMResponse}</button></div></div>`;
     }
     return `<div class="department-pm-response-actions"><p>Confirm whether this planned visit works for your department. You may include an optional note.</p><button class="department-pm-approve" onclick="chooseDepartmentPMResponse('Approved')"><i data-lucide="check"></i> Approve</button><button class="department-pm-deny" onclick="chooseDepartmentPMResponse('Denied')"><i data-lucide="x"></i> Deny / busy</button></div>`;
 }
@@ -2737,6 +2739,10 @@ async function submitDepartmentPMResponse() {
     const schedule = departmentPMSchedules.find(item => item.id === selectedDepartmentPMScheduleId);
     if (!schedule || !pendingDepartmentPMResponse) return;
     const note = document.getElementById("departmentPMResponseNote")?.value || "";
+    if (pendingDepartmentPMResponse === "Denied" && !note.trim()) {
+        BioTrackToast.warning("Add a reason", "Tell the engineering team why this date is not available so they can reschedule it.");
+        return;
+    }
     try {
         const response = await fetch(`/api/user/pm-schedule/${schedule.id}/response`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ response: pendingDepartmentPMResponse, note }) });
         const result = await response.json();
@@ -2881,6 +2887,7 @@ function renderMaintenance() {
                     <button type="button" data-maintenance-tab="Open"><i data-lucide="inbox"></i><span>Open</span><em data-maintenance-count="Open">0</em></button>
                     <button type="button" data-maintenance-tab="In Progress"><i data-lucide="wrench"></i><span>In progress</span><em data-maintenance-count="In Progress">0</em></button>
                     <button type="button" data-maintenance-tab="Awaiting Parts"><i data-lucide="package-search"></i><span>Awaiting parts</span><em data-maintenance-count="Awaiting Parts">0</em></button>
+                    <button type="button" data-maintenance-tab="Awaiting Verification"><i data-lucide="shield-check"></i><span>Verification</span><em data-maintenance-count="Awaiting Verification">0</em></button>
                     <button type="button" data-maintenance-tab="completed"><i data-lucide="circle-check"></i><span>Completed</span><em data-maintenance-count="completed">0</em></button>
                 </nav>
 
@@ -2985,6 +2992,7 @@ function updateMaintenanceTabCounts() {
         Open: maintenanceCalls.filter(call => call.status === "Open").length,
         "In Progress": maintenanceCalls.filter(call => call.status === "In Progress").length,
         "Awaiting Parts": maintenanceCalls.filter(call => call.status === "Awaiting Parts").length,
+        "Awaiting Verification": maintenanceCalls.filter(call => call.status === "Awaiting Verification").length,
         completed: maintenanceCalls.filter(call => ["Completed", "Closed"].includes(call.status)).length,
     };
     Object.entries(counts).forEach(([key, value]) => {
@@ -3036,6 +3044,7 @@ function renderMaintenanceBoard(calls) {
         { key: "Assigned", label: "Assigned", icon: "user-check" },
         { key: "In Progress", label: "In progress", icon: "wrench" },
         { key: "Awaiting Parts", label: "Awaiting parts", icon: "package-search" },
+        { key: "Awaiting Verification", label: "Verification", icon: "shield-check" },
         { key: "Completed", label: "Completed", icon: "circle-check-big" },
     ];
     board.innerHTML = columns.map(column => {
@@ -3050,7 +3059,11 @@ function renderMaintenanceBoard(calls) {
 
 function maintenanceBoardCard(call) {
     const technicians = maintenanceTechnicians.filter(item => !item.service_team || item.service_team === call.service_team);
-    const options = technicians.map(item => `<option value="${escapeHTML(item.username)}" ${item.username === call.assigned_to_username ? "selected" : ""}>${escapeHTML(item.name)}</option>`).join("");
+    const options = technicians.map(item => {
+        const selected = item.username === call.assigned_to_username;
+        const disabled = !item.available && !selected;
+        return `<option value="${escapeHTML(item.username)}" ${selected ? "selected" : ""} ${disabled ? "disabled" : ""}>${escapeHTML(item.name)}${item.status && item.status !== "Available" ? ` (${escapeHTML(item.status)})` : ""}</option>`;
+    }).join("");
     const priority = maintenancePriorityMeta(call.priority);
     return `<article class="maintenance-board-card" data-ticket-id="${Number(call.id)}">
         <button type="button" class="maintenance-board-open" onclick="openTicket(${Number(call.id)})">
@@ -3142,7 +3155,7 @@ function maintenanceTeamIcon(team) {
 function getStatusBadge(status) {
     const meta = ({
         Open: ["open", "circle-dot"], Assigned: ["assigned", "user-check"], "In Progress": ["progress", "wrench"],
-        "Awaiting Parts": ["awaiting", "package-search"], "External Service": ["external", "truck"], Calibration: ["calibration", "gauge"],
+        "Awaiting Parts": ["awaiting", "package-search"], "Awaiting Verification": ["verification", "shield-check"], "External Service": ["external", "truck"], Calibration: ["calibration", "gauge"],
         Completed: ["completed", "circle-check-big"], Closed: ["closed", "lock-keyhole"],
     })[status] || ["open", "circle-dot"];
     return `<span class="status ${meta[0]}"><i data-lucide="${meta[1]}"></i>${escapeHTML(status || "Open")}</span>`;
@@ -3291,7 +3304,7 @@ function renderWardBoyTransport(ticket) {
     const tasks = Array.isArray(ticket.ward_boy_tasks) ? ticket.ward_boy_tasks : [];
     const pickup = tasks.find(task => task.movement_type === "Pickup");
     const returnTask = tasks.find(task => task.movement_type === "Return");
-    const repairCompleted = ["Completed", "Closed"].includes(ticket.status);
+    const repairCompleted = ["Awaiting Verification", "Completed", "Closed"].includes(ticket.status);
     const taskRows = tasks.map(task => `
         <article class="ticket-transport-job">
             <span class="ticket-transport-job-icon"><i data-lucide="${task.movement_type === "Return" ? "undo-2" : "package-open"}"></i></span>
@@ -3437,6 +3450,9 @@ async function loadTicket() {
 
         const ticket = await res.json();
 
+        if (!res.ok) throw new Error(ticket.detail || "Unable to load ticket.");
+        await fetch(`/api/engineer/ticket/${currentTicketId}/viewed`, { method: "POST" });
+
         container.innerHTML = `
 
         <div class="ticket-grid">
@@ -3558,6 +3574,8 @@ async function loadTicket() {
 
                             <option>Calibration</option>
 
+                            <option>Awaiting Verification</option>
+
                             <option>Completed</option>
 
                             <option>Closed</option>
@@ -3632,6 +3650,15 @@ async function loadTicket() {
 
                 <div class="ticket-parts-cost"><span><i data-lucide="receipt-indian-rupee"></i> Repair parts cost</span><strong id="ticketPartsCost">${new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(ticket.parts_cost || 0)}</strong><small id="ticketReservationState">${ticket.parts_reserved ? "Parts reserved for this repair" : ticket.stock_deducted ? "Inventory deducted" : "No parts reserved"}</small></div>
 
+                <label class="ticket-service-cost"><span>Additional repair/service cost</span><small>External service, labour or travel cost not taken from inventory</small><input id="ticketServiceCost" type="number" min="0" step="0.01" value="${Number(ticket.service_cost || 0).toFixed(2)}"></label>
+
+                <div class="ticket-repair-summary ${ticket.replacement_recommended ? "is-warning" : ""}">
+                    <div><span>Total for this repair</span><strong>${formatTicketCurrency(ticket.total_repair_cost)}</strong></div>
+                    <div><span>Cumulative repair cost</span><strong>${formatTicketCurrency(ticket.cumulative_repair_cost)}</strong></div>
+                    <div><span>40% replacement threshold</span><strong>${ticket.asset_purchase_value ? formatTicketCurrency(ticket.replacement_threshold) : "Purchase value unavailable"}</strong></div>
+                    ${ticket.replacement_recommended ? '<p><i data-lucide="triangle-alert"></i><strong>Replacement Recommended</strong> — cumulative repairs have reached 40% of the original purchase value.</p>' : ""}
+                </div>
+
                 <div id="sparePartsPicker" class="spare-parts-picker">
                     Loading available spare parts...
                 </div>
@@ -3682,6 +3709,14 @@ async function loadTicket() {
 
         document.getElementById("ticketStatus").value =
             ticket.status;
+
+        if (["Awaiting Verification", "Completed", "Closed"].includes(ticket.status)) {
+            ["ticketStatus", "engineerNotes", "workDone", "ticketServiceCost"].forEach(id => {
+                const field = document.getElementById(id);
+                if (field) field.disabled = true;
+            });
+            document.querySelectorAll(".ticket-actions .ticket-btn").forEach(button => button.disabled = true);
+        }
 
         window.currentTicketServiceTeam = ticket.service_team;
 
@@ -3835,6 +3870,8 @@ async function updateTicket(start = false, complete = false) {
 
                     complete_work: complete
 
+                    ,service_cost: Number(document.getElementById("ticketServiceCost")?.value || 0)
+
                 })
 
             }
@@ -3950,6 +3987,10 @@ function completeWork(){
 
     updateTicket(false, true);
 
+}
+
+function formatTicketCurrency(value) {
+    return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(Number(value || 0));
 }
 
 // ==========================================
@@ -4136,7 +4177,10 @@ async function initializeTicketAssignment(ticket) {
         const response = await fetch(`/api/engineer/technicians?service_team=${encodeURIComponent(ticket.service_team || "")}`);
         if (!response.ok) throw new Error("Unable to load technicians.");
         ticketTechnicians = await response.json();
-        select.innerHTML = '<option value="">Unassigned</option>' + ticketTechnicians.map(technician => `<option value="${escapeHTML(technician.username)}" ${technician.username === ticket.assigned_to_username ? "selected" : ""}>${escapeHTML(technician.name)}</option>`).join("");
+        select.innerHTML = '<option value="">Unassigned</option>' + ticketTechnicians.map(technician => {
+            const selected = technician.username === ticket.assigned_to_username;
+            return `<option value="${escapeHTML(technician.username)}" ${selected ? "selected" : ""} ${!technician.available && !selected ? "disabled" : ""}>${escapeHTML(technician.name)}${technician.status && technician.status !== "Available" ? ` (${escapeHTML(technician.status)})` : ""}</option>`;
+        }).join("");
     } catch (error) {
         select.innerHTML = '<option value="">Technicians unavailable</option>';
     }
@@ -10933,7 +10977,7 @@ function renderPM() {
 
                     <label>Equipment</label>
 
-                    <p class="pm-form-hint">Choose an asset assigned to this department. Unassigned biomedical assets are included and will be assigned when you schedule the visit.</p>
+                    <p class="pm-form-hint">Choose an asset assigned to this department. Unassigned assets from your engineering team are included and will be assigned when you schedule the visit.</p>
 
                     <select id="pmEquipment">
 
@@ -10949,7 +10993,7 @@ function renderPM() {
 
                 <div class="pm-form-group">
 
-                    <label>Biomedical Engineer</label>
+                    <label>Assigned Engineer</label>
 
                     <select id="pmEngineer">
 
@@ -11763,7 +11807,10 @@ function initializePMDrawer() {
     document.getElementById("pmCancelButton")?.addEventListener("click", closePMDrawer);
     document.getElementById("pmScheduleButton")?.addEventListener("click", savePMSchedule);
     document.getElementById("pmDepartment")?.addEventListener("change", event => populateDepartmentAssets(event.target.value));
-    document.getElementById("pmEquipment")?.addEventListener("change", event => setPMFrequencyFromAsset(event.target.value));
+    document.getElementById("pmEquipment")?.addEventListener("change", event => {
+        setPMFrequencyFromAsset(event.target.value);
+        populatePMEngineers(event.target.value);
+    });
     document.addEventListener("keydown", event => {
         if (event.key === "Escape" && pmDrawerOverlay()?.classList.contains("active")) closePMDrawer();
     });
@@ -11811,12 +11858,12 @@ async function loadPMDrawerData() {
             engineers: Array.isArray(result.engineers) ? result.engineers : [],
         };
         department.innerHTML = '<option value="">Select Department</option>' + pmFormData.departments.map(item => `<option value="${pmDrawerEscape(item)}">${pmDrawerEscape(item)}</option>`).join("");
-        engineer.innerHTML = '<option value="">Assign Biomedical Engineer</option>' + pmFormData.engineers.map(item => `<option value="${item.id}">${pmDrawerEscape(item.name)}</option>`).join("");
+        engineer.innerHTML = '<option value="">Select equipment first</option>';
         if (!pmFormData.departments.length) {
             department.innerHTML = '<option value="">No department users are available</option>';
         }
         if (!pmFormData.engineers.length) {
-            engineer.innerHTML = '<option value="">No biomedical engineer is available</option>';
+            engineer.innerHTML = '<option value="">No engineer is available</option>';
         }
     } catch (error) {
         console.error(error);
@@ -11841,7 +11888,8 @@ function populateDepartmentAssets(department) {
         equipment.innerHTML += `<option value="${asset.id}">${pmDrawerEscape(asset.equipment_name || asset.asset_code || "Unnamed asset")}${assignment}</option>`;
     });
     equipment.disabled = matching.length === 0;
-    if (!matching.length) equipment.innerHTML = '<option value="">No biomedical assets are available</option>';
+    if (!matching.length) equipment.innerHTML = '<option value="">No engineering assets are available</option>';
+    document.getElementById("pmEngineer").innerHTML = '<option value="">Select equipment first</option>';
 }
 
 function setPMFrequencyFromAsset(assetId) {
@@ -11854,6 +11902,14 @@ function setPMFrequencyFromAsset(assetId) {
     }
 }
 
+function populatePMEngineers(assetId) {
+    const asset = pmFormData.assets.find(item => String(item.id) === String(assetId));
+    const select = document.getElementById("pmEngineer");
+    const engineers = asset ? pmFormData.engineers.filter(item => item.service_team === asset.service_team) : [];
+    select.innerHTML = `<option value="">Assign ${pmDrawerEscape(asset?.service_team || "engineering")} engineer</option>` + engineers.map(item => `<option value="${item.id}">${pmDrawerEscape(item.name)}</option>`).join("");
+    if (asset && !engineers.length) select.innerHTML = `<option value="">No ${pmDrawerEscape(asset.service_team)} engineer is available</option>`;
+}
+
 async function savePMSchedule() {
     const department = document.getElementById("pmDepartment").value;
     const equipment = document.getElementById("pmEquipment").value;
@@ -11862,7 +11918,7 @@ async function savePMSchedule() {
     const remarks = document.getElementById("pmRemarks").value.trim();
     const button = document.getElementById("pmScheduleButton");
     if (!department || !equipment || !engineer || !selectedPMDate) {
-        BioTrackToast.warning("Complete the PM schedule", "Select a department, equipment and biomedical engineer.");
+        BioTrackToast.warning("Complete the PM schedule", "Select a department, equipment and matching engineer.");
         return;
     }
     if (!Number.isInteger(frequency) || frequency <= 0) {
@@ -11915,7 +11971,7 @@ window.closePMDrawer = closePMDrawer;
 window.getSelectedPMDate = getSelectedPMDate;
 ;
 /* source: dashboard_v2/js/pmScheduleOverview.js */
-// Live PM schedule overview for biomedical engineers and administrators.
+// Live PM schedule overview for Biomedical, Electrical, IT and administrators.
 async function loadEngineeringPMSchedules() {
     const container = document.getElementById("pmScheduleOverview");
     if (!container) return;
@@ -11950,7 +12006,10 @@ function renderEngineeringPMSchedules(schedules) {
               <div class="pm-overview-equipment"><strong>${pmOverviewEscape(item.equipment_name || "Department equipment")}</strong><span>${pmOverviewEscape(item.asset_code || "-")} · ${pmOverviewEscape(item.department || "No department")}</span></div>
               <div class="pm-overview-state"><b class="pm-overview-badge ${pmOverviewClass(item.status)}">${pmOverviewEscape(item.status || "Upcoming")}</b><small>PM status</small></div>
               <div class="pm-overview-response"><b class="pm-overview-response-badge ${pmOverviewClass(item.department_response)}">${pmOverviewEscape(item.department_response || "Pending")}</b><small>Department response</small>${item.department_response_note ? `<p>“${pmOverviewEscape(item.department_response_note)}”</p>` : ""}</div>
-              <a class="pm-overview-calendar-link" href="${pmOverviewGoogleCalendarUrl(item)}" target="_blank" rel="noopener noreferrer" aria-label="Add ${pmOverviewEscape(item.equipment_name || "PM visit")} to Google Calendar"><i data-lucide="calendar-plus"></i> Add to Google Calendar</a>
+              <div class="pm-overview-actions">
+                ${item.status !== "Completed" ? `<button type="button" onclick="openPMReschedule(${Number(item.id)}, '${pmOverviewEscape(item.scheduled_date)}')"><i data-lucide="calendar-clock"></i> Reschedule</button>` : ""}
+                <a class="pm-overview-calendar-link" href="${pmOverviewGoogleCalendarUrl(item)}" target="_blank" rel="noopener noreferrer" aria-label="Add ${pmOverviewEscape(item.equipment_name || "PM visit")} to Google Calendar"><i data-lucide="calendar-plus"></i> Calendar</a>
+              </div>
             </article>
           `).join("")}
         </div>
@@ -11998,6 +12057,57 @@ function pmOverviewClass(value) {
 function pmOverviewEscape(value) {
     return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
+
+function openPMReschedule(scheduleId, currentDate) {
+    document.getElementById("pmRescheduleOverlay")?.remove();
+    const overlay = document.createElement("div");
+    overlay.id = "pmRescheduleOverlay";
+    overlay.className = "pm-reschedule-overlay";
+    overlay.innerHTML = `
+      <section class="pm-reschedule-dialog" role="dialog" aria-modal="true" aria-labelledby="pmRescheduleTitle">
+        <div><span><i data-lucide="calendar-clock"></i></span><div><h3 id="pmRescheduleTitle">Reschedule PM visit</h3><p>The department will be asked to confirm the new date.</p></div></div>
+        <label>New date<input id="pmRescheduleDate" type="date" min="${new Date().toISOString().slice(0, 10)}" value="${pmOverviewEscape(currentDate)}"></label>
+        <label>Reason<textarea id="pmRescheduleReason" maxlength="1000" placeholder="Why is this PM visit being moved?"></textarea></label>
+        <footer><button type="button" class="secondary" onclick="closePMReschedule()">Cancel</button><button type="button" class="primary" onclick="submitPMReschedule(${Number(scheduleId)})">Save new date</button></footer>
+      </section>`;
+    document.body.appendChild(overlay);
+    if (window.lucide) lucide.createIcons();
+}
+
+function closePMReschedule() {
+    document.getElementById("pmRescheduleOverlay")?.remove();
+}
+
+async function submitPMReschedule(scheduleId) {
+    const scheduledDate = document.getElementById("pmRescheduleDate")?.value;
+    const reason = document.getElementById("pmRescheduleReason")?.value.trim() || "";
+    if (!scheduledDate || reason.length < 3) {
+        BioTrackToast.warning("Add the new date and reason", "A short reason helps the department coordinate availability.");
+        return;
+    }
+    const button = document.querySelector(".pm-reschedule-dialog .primary");
+    try {
+        button.disabled = true;
+        const response = await fetch(`/api/pm/${scheduleId}/reschedule`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scheduled_date: scheduledDate, reason }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || "Unable to reschedule this PM visit.");
+        closePMReschedule();
+        BioTrackToast.success("PM visit rescheduled", "The department confirmation was reset for the new date.");
+        await loadEngineeringPMSchedules();
+    } catch (error) {
+        BioTrackToast.error("Reschedule failed", error.message);
+    } finally {
+        if (button?.isConnected) button.disabled = false;
+    }
+}
+
+window.openPMReschedule = openPMReschedule;
+window.closePMReschedule = closePMReschedule;
+window.submitPMReschedule = submitPMReschedule;
 ;
 /* source: dashboard_v2/views/reportsView.js */
 
@@ -14404,6 +14514,14 @@ function qrProfileDate(value) {
     return Number.isNaN(parsed.getTime()) ? qrProfileEscape(value) : parsed.toLocaleDateString();
 }
 
+function qrProfileCurrency(value) {
+    return new Intl.NumberFormat("en-IN", {
+        style: "currency",
+        currency: "INR",
+        maximumFractionDigits: 2,
+    }).format(Number(value || 0));
+}
+
 function qrProfileValue(value) {
     if (value === null || value === undefined || value === "") return "—";
     if (typeof value === "boolean") return value ? "Yes" : "No";
@@ -14558,7 +14676,9 @@ function renderQRMaintenanceOverview(maintenance) {
                 ${qrProfileMetric("PM status", maintenance.pm_status || "Not scheduled", "shield-check", "green")}
                 ${qrProfileMetric("Open calls", maintenance.open_maintenance_calls || 0, "wrench", "orange")}
                 ${qrProfileMetric("Repairs completed", maintenance.completed_repairs || 0, "badge-check", "cyan")}
+                ${qrProfileMetric("Cumulative repair cost", qrProfileCurrency(maintenance.cumulative_repair_cost), "receipt-indian-rupee", maintenance.replacement_recommended ? "orange" : "green")}
             </div>
+            ${maintenance.replacement_recommended ? `<div class="qr-replacement-alert"><i data-lucide="triangle-alert"></i><div><strong>Replacement Recommended</strong><p>Repair costs have exceeded 40% of this asset’s original purchase value (${qrProfileCurrency(maintenance.replacement_threshold)}).</p></div></div>` : ""}
         </section>`;
 }
 
@@ -14765,6 +14885,11 @@ function populateRequestDetails(request) {
     document.getElementById("reportedDate").textContent =
         formatDateTime(request.received);
 
+    const engineerName = document.getElementById("engineerName");
+    if (engineerName) engineerName.textContent = request.assigned_to_name || "Not assigned";
+    const engineerRole = document.getElementById("engineerRole");
+    if (engineerRole) engineerRole.textContent = `${request.service_team || "Biomedical"} maintenance`;
+
     document.getElementById("engineerNotes").textContent =
         request.notes || "No engineer notes available.";
 
@@ -14773,7 +14898,7 @@ function populateRequestDetails(request) {
 
     document.getElementById("resolutionText").textContent =
 
-        request.status === "Completed"
+        ["Awaiting Verification", "Completed", "Closed"].includes(request.status)
 
         ? "Maintenance completed successfully."
 
@@ -14782,6 +14907,9 @@ function populateRequestDetails(request) {
     buildTimeline(request);
 
     buildSpareParts(request);
+
+    const verificationCard = document.getElementById("repairVerificationCard");
+    if (verificationCard) verificationCard.hidden = request.status !== "Awaiting Verification";
 
 }
 
@@ -14795,65 +14923,17 @@ function buildTimeline(request) {
     const timeline =
         document.getElementById("timelineContainer");
 
-    let html = "";
-
-    html += `
+    const events = Array.isArray(request.timeline) ? request.timeline : [];
+    timeline.innerHTML = events.length ? events.map(event => `
         <div class="timeline-item">
-
-            <div class="timeline-dot"></div>
-
+            <div class="timeline-dot ${event.type === "repair_verified" ? "success" : event.type === "repair_reopened" ? "warning" : "active"}"></div>
             <div>
-
-                <strong>Request Submitted</strong>
-
-                <p>${formatDateTime(request.received)}</p>
-
+                <strong>${escapeHTML(event.label || "Maintenance update")}</strong>
+                <p>${formatDateTime(event.occurred_at)}${event.actor ? ` · ${escapeHTML(event.actor)}` : ""}</p>
+                ${event.note ? `<small>${escapeHTML(event.note)}</small>` : ""}
             </div>
-
         </div>
-    `;
-
-    if (request.started) {
-
-        html += `
-            <div class="timeline-item">
-
-                <div class="timeline-dot active"></div>
-
-                <div>
-
-                    <strong>Engineer Started Work</strong>
-
-                    <p>${formatDateTime(request.started)}</p>
-
-                </div>
-
-            </div>
-        `;
-
-    }
-
-    if (request.completed) {
-
-        html += `
-            <div class="timeline-item">
-
-                <div class="timeline-dot success"></div>
-
-                <div>
-
-                    <strong>Maintenance Completed</strong>
-
-                    <p>${formatDateTime(request.completed)}</p>
-
-                </div>
-
-            </div>
-        `;
-
-    }
-
-    timeline.innerHTML = html;
+    `).join("") : "<p>No timeline events are available yet.</p>";
 
 }
 
@@ -14917,6 +14997,34 @@ function buildSpareParts(request) {
 
 window.initializeRequestDetails =
     initializeRequestDetails;
+
+async function submitRepairVerification(resolved) {
+    const note = document.getElementById("repairVerificationNote")?.value.trim() || "";
+    if (!resolved && !note) {
+        BioTrackToast.warning("Tell the maintenance team what remains unresolved", "Add a short note before reopening this repair.");
+        return;
+    }
+    const buttons = document.querySelectorAll(".repair-verification-actions button");
+    buttons.forEach(button => button.disabled = true);
+    try {
+        const response = await fetch(`/api/user/request-details/${encodeURIComponent(currentRequestTicket)}/verification`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ resolved, note }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || "Unable to verify this repair.");
+        BioTrackToast.success(resolved ? "Repair verified" : "Repair reopened", result.message);
+        populateRequestDetails(result.request);
+        if (window.lucide) lucide.createIcons();
+    } catch (error) {
+        BioTrackToast.error("Verification failed", error.message);
+    } finally {
+        buttons.forEach(button => button.disabled = false);
+    }
+}
+
+window.submitRepairVerification = submitRepairVerification;
 ;
 /* source: dashboard_v2/views/requestDetailsView.js */
 // ==========================================
@@ -15204,6 +15312,19 @@ async function renderRequestDetails() {
 
             </div>
 
+        </div>
+
+        <div id="repairVerificationCard" class="request-card repair-verification-card" hidden>
+            <div class="card-title">
+                <i data-lucide="shield-check"></i>
+                <h3>Verify the Repair</h3>
+            </div>
+            <p>Please confirm whether the equipment is now working correctly. If it is not resolved, BioTrack will automatically reopen the call for the maintenance team.</p>
+            <textarea id="repairVerificationNote" maxlength="2000" placeholder="Add a short verification note (required when reopening)"></textarea>
+            <div class="repair-verification-actions">
+                <button type="button" class="is-reopen" onclick="submitRepairVerification(false)"><i data-lucide="rotate-ccw"></i> Issue remains — reopen</button>
+                <button type="button" class="is-verified" onclick="submitRepairVerification(true)"><i data-lucide="circle-check-big"></i> Working — close call</button>
+            </div>
         </div>
 
     </div>
@@ -16991,10 +17112,20 @@ async function initializeEngineerDashboard() {
 
     initializeEngineerButtons();
 
+    await refreshWaitingCallDispatch();
+
     await loadEngineerDashboard();
 
     startEngineerAutoRefresh();
 
+}
+
+async function refreshWaitingCallDispatch() {
+    try {
+        await fetch("/api/engineer/dispatch-waiting", { method: "POST" });
+    } catch (error) {
+        console.error("Automatic dispatch refresh failed", error);
+    }
 }
 
 /* ==========================================================
@@ -17017,6 +17148,8 @@ async function loadEngineerDashboard() {
 
         updateEngineerKPIs(data);
 
+        renderEngineerAvailability(data.availability);
+
         renderAssignedCalls(data.assigned || []);
 
         renderEquipmentStatus(data);
@@ -17031,6 +17164,53 @@ async function loadEngineerDashboard() {
 
     }
 
+}
+
+function renderEngineerAvailability(availability) {
+    const panel = document.getElementById("engineerAvailability");
+    const status = document.getElementById("engineerAvailabilityStatus");
+    const detail = document.getElementById("engineerAvailabilityDetail");
+    const button = document.getElementById("engineerAvailabilityButton");
+    if (!panel || !status || !detail || !button || !availability) return;
+    panel.className = `engineer-availability is-${String(availability.status || "available").toLowerCase()}`;
+    status.textContent = availability.status || "Available";
+    detail.textContent = availability.absent_today
+        ? "You will not receive new calls today."
+        : availability.status === "Busy"
+            ? `${availability.active_ticket || "An active call"} keeps you out of the dispatch pool.`
+            : "You can receive the next call for your engineering team.";
+    button.disabled = false;
+    button.dataset.absent = availability.absent_today ? "true" : "false";
+    button.textContent = availability.absent_today ? "Mark available" : "Mark absent today";
+}
+
+async function toggleEngineerAbsence() {
+    const button = document.getElementById("engineerAvailabilityButton");
+    if (!button || button.disabled) return;
+    const absentToday = button.dataset.absent !== "true";
+    const previousText = button.textContent;
+    try {
+        button.disabled = true;
+        button.textContent = "Updating…";
+        const response = await fetch("/api/engineer/availability", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ absent_today: absentToday, note: absentToday ? "Absent today" : "" }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || "Unable to update availability.");
+        renderEngineerAvailability(result);
+        const moved = Array.isArray(result.released_calls) ? result.released_calls.length : 0;
+        BioTrackToast.success(
+            absentToday ? "Marked absent for today" : "Availability restored",
+            moved ? `${moved} waiting call${moved === 1 ? " was" : "s were"} returned to automatic dispatch.` : absentToday ? "You will not receive new calls today." : "You can receive new calls when you are free."
+        );
+        await loadEngineerDashboard();
+    } catch (error) {
+        BioTrackToast.error("Availability not changed", error.message);
+        button.disabled = false;
+        button.textContent = previousText;
+    }
 }
 
 /* ==========================================================
@@ -17420,6 +17600,7 @@ window.startEngineerDashboard =
 window.renderElectricalDashboard = renderElectricalDashboard;
 window.renderITDashboard = renderITDashboard;
 window.navigateToEngineerHome = navigateToEngineerHome;
+window.toggleEngineerAbsence = toggleEngineerAbsence;
 ;
 /* source: dashboard_v2/js/router.js */
 // ==========================================
@@ -18118,9 +18299,11 @@ async function submitRequest(event) {
         sessionStorage.removeItem(REQUEST_DRAFT_KEY);
         showSuccess({
             title: "Request submitted",
-            message: data.ward_boy_pickup_requested
-                ? `Ticket ${data.ticket_number} was created. A Ward Boy pickup job is also available.`
-                : `Ticket ${data.ticket_number} was created and sent to the engineering team.`,
+            message: [
+                `Ticket ${data.ticket_number} was created.`,
+                data.assignment_message || "The call was sent to the engineering team.",
+                data.ward_boy_pickup_requested ? "A Ward Boy pickup job is also available." : "",
+            ].filter(Boolean).join(" "),
             buttonText: "Create another request",
             onClose() {
                 sessionStorage.removeItem("qrMaintenancePrefill");

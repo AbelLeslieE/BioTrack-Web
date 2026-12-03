@@ -7,7 +7,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from backend.models.request import Request
+from backend.models.maintenance_event import MaintenanceEvent
+from backend.models.asset import Asset
 from backend.models.ward_boy_task import WardBoyTask
+from backend.models.user import User
 from backend.routes.engineer_routes import get_ticket
 from backend.routes.request_routes import (
     DowntimeOverride,
@@ -37,7 +40,10 @@ def valid_request(**overrides):
 class MaintenanceRequestTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite:///:memory:")
+        User.__table__.create(self.engine)
         Request.__table__.create(self.engine)
+        Asset.__table__.create(self.engine)
+        MaintenanceEvent.__table__.create(self.engine)
         WardBoyTask.__table__.create(self.engine)
         self.session = sessionmaker(bind=self.engine)()
         self.user = SimpleNamespace(

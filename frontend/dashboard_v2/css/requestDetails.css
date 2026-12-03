@@ -295,6 +295,10 @@
 
 }
 
+.timeline-item{display:grid;grid-template-columns:16px minmax(0,1fr);gap:12px;align-items:start}.timeline-dot{width:12px;height:12px;margin-top:5px;border-radius:50%;background:#94a3b8;box-shadow:0 0 0 5px #f1f5f9}.timeline-dot.active{background:#2563eb;box-shadow:0 0 0 5px #dbeafe}.timeline-dot.success{background:#16a34a;box-shadow:0 0 0 5px #dcfce7}.timeline-dot.warning{background:#f59e0b;box-shadow:0 0 0 5px #fef3c7}.timeline-item p,.timeline-item small{margin:4px 0 0;color:#64748b}.repair-verification-card>p{margin:0;color:#64748b;line-height:1.6}.repair-verification-card textarea{min-height:100px;padding:14px;border:1px solid #cbd5e1;border-radius:12px;resize:vertical}.repair-verification-actions{display:flex;justify-content:flex-end;gap:12px}.repair-verification-actions button{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border:0;border-radius:11px;color:#fff;font-weight:800;cursor:pointer}.repair-verification-actions button svg{width:17px}.repair-verification-actions .is-reopen{background:#dc2626}.repair-verification-actions .is-verified{background:#16a34a}.repair-verification-actions button:disabled{opacity:.55;cursor:wait}
+body.dark-theme .repair-verification-card textarea{border-color:var(--dark-border);color:var(--dark-text);background:var(--dark-surface-2)}
+@media(max-width:620px){.repair-verification-actions{flex-direction:column}.repair-verification-actions button{justify-content:center}}
+
 
 /* ==========================================
    SPARE TABLE

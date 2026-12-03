@@ -15,6 +15,9 @@ from backend.models.request import Request
 from backend.models.inventory import Inventory
 from backend.models.request_attachment import RequestAttachment
 from backend.models.user import User
+from backend.models.asset import Asset
+from backend.services.maintenance_timeline import record_maintenance_event, serialize_maintenance_timeline
+from backend.services.engineer_dispatch import assign_available_engineer
 from backend.services.ward_boy_service import create_ward_boy_task
 from backend.services.attachment_service import ATTACHMENT_DIRECTORY
 from backend.auth import get_current_user, require_roles
@@ -61,6 +64,11 @@ class DowntimeOverride(BaseModel):
     hours: float = Field(ge=0, le=1_000_000)
 
 
+class RepairVerification(BaseModel):
+    resolved: bool
+    note: str = Field(default="", max_length=2000)
+
+
 def ticket_number_for(request_id: int, created_at: datetime) -> str:
     """Build a stable ticket number from the database-generated primary key."""
     return f"BT-{created_at.year}-{request_id:06d}"
@@ -97,6 +105,14 @@ def _user_request_details(request: Request) -> dict:
         "work_done": request.work_done,
         "spare_parts": spare_parts,
         "downtime": request.final_downtime_hours,
+        "assigned_to_name": request.assigned_to_name or "Not assigned",
+        "service_team": request.service_team,
+        "verification_status": request.verification_status or "Not Required",
+        "verification_note": request.verification_note or "",
+        "timeline": serialize_maintenance_timeline(request),
+        "parts_cost": request.parts_cost or 0,
+        "service_cost": request.service_cost or 0,
+        "total_repair_cost": round((request.parts_cost or 0) + (request.service_cost or 0), 2),
     }
 
 
@@ -111,12 +127,25 @@ def create_request(
     current_user: User = Depends(require_roles("Manager", "BME", "Electrical", "IT", "User")),
 ):
 
-    service_team = data.service_team
     department = data.department
     if current_user.role == "User":
         if not current_user.department:
             raise HTTPException(status_code=422, detail="Your account has no assigned department.")
         department = current_user.department
+
+    # Registered equipment owns its engineering discipline. This prevents a
+    # department user from accidentally routing an Electrical or IT asset to
+    # the Biomedical team. Unregistered equipment keeps the selected team.
+    registered_asset = (
+        db.query(Asset)
+        .filter(
+            (Asset.asset_code == data.equipment_identifier)
+            | (Asset.equipment_no == data.equipment_identifier)
+            | (Asset.serial_number == data.equipment_identifier)
+        )
+        .first()
+    )
+    service_team = registered_asset.service_team if registered_asset else data.service_team
 
     created_at = datetime.now()
 
@@ -163,6 +192,16 @@ def create_request(
     # unique after deletions and across concurrent submissions.
     db.flush()
     request.ticket_number = ticket_number_for(request.id, created_at)
+    record_maintenance_event(db, request, "call_created", current_user, occurred_at=created_at)
+    record_maintenance_event(
+        db,
+        request,
+        "call_received",
+        current_user,
+        f"Received by the {service_team} maintenance team.",
+        created_at,
+    )
+    assigned_engineer = assign_available_engineer(db, request)
     ward_boy_task = None
     if data.request_ward_boy_pickup:
         ward_boy_task = create_ward_boy_task(
@@ -183,6 +222,14 @@ def create_request(
         "ticket_number": request.ticket_number,
         "ward_boy_pickup_requested": ward_boy_task is not None,
         "ward_boy_task_id": ward_boy_task.id if ward_boy_task else None,
+        "auto_assigned": assigned_engineer is not None,
+        "assigned_to_username": assigned_engineer.username if assigned_engineer else None,
+        "assigned_to_name": (assigned_engineer.name or assigned_engineer.username) if assigned_engineer else None,
+        "assignment_message": (
+            f"Automatically assigned to {assigned_engineer.name or assigned_engineer.username}."
+            if assigned_engineer
+            else "No free engineer is available right now. The call is waiting for automatic assignment."
+        ),
     }
     # ==========================================
 # GET ALL REQUESTS
@@ -588,13 +635,62 @@ def get_own_request_details(
         db.query(Request)
         .filter(
             Request.ticket_number == ticket_number,
-            Request.created_by == current_user.username,
+            Request.department == current_user.department,
         )
         .first()
     )
     if not request:
         raise HTTPException(status_code=404, detail="Maintenance request not found.")
     return _user_request_details(request)
+
+
+@router.post(
+    "/api/user/request-details/{ticket_number}/verification",
+    dependencies=[Depends(require_roles("User"))],
+)
+def verify_completed_repair(
+    ticket_number: str,
+    payload: RepairVerification,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    request = (
+        db.query(Request)
+        .filter(
+            Request.ticket_number == ticket_number,
+            Request.department == current_user.department,
+        )
+        .with_for_update()
+        .first()
+    )
+    if not request:
+        raise HTTPException(status_code=404, detail="Maintenance request not found.")
+    if request.status != "Awaiting Verification":
+        raise HTTPException(status_code=409, detail="This repair is not awaiting department verification.")
+
+    now = datetime.now()
+    request.verification_note = payload.note.strip()
+    if payload.resolved:
+        request.status = "Closed"
+        request.verification_status = "Verified"
+        request.verified_at = now
+        record_maintenance_event(db, request, "repair_verified", current_user, payload.note, now)
+        message = "The repair was verified and the call is now closed."
+    else:
+        request.status = "In Progress" if request.assigned_to_username else "Open"
+        request.verification_status = "Reopened"
+        request.reopened_at = now
+        request.reopen_count = (request.reopen_count or 0) + 1
+        # Allow a fresh completion timestamp while retaining the prior completion
+        # in the immutable event timeline.
+        request.fixed_datetime = None
+        request.engineer_start_datetime = None
+        record_maintenance_event(db, request, "repair_reopened", current_user, payload.note, now)
+        message = "The repair was reopened and returned to the maintenance team."
+
+    db.commit()
+    db.refresh(request)
+    return {"success": True, "message": message, "request": _user_request_details(request)}
 
 @router.get("/api/user/my-requests")
 def get_my_requests(
@@ -613,7 +709,7 @@ def get_my_requests(
 
     open_count = sum(
         1 for r in requests
-        if r.status == "Open"
+        if r.status in {"Open", "Assigned"}
     )
 
     in_progress = sum(
@@ -623,7 +719,7 @@ def get_my_requests(
 
     completed = sum(
         1 for r in requests
-        if r.status in ["Completed", "Closed"]
+        if r.status in ["Awaiting Verification", "Completed", "Closed"]
     )
 
     return {

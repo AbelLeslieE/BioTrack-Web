@@ -4,6 +4,7 @@ from backend.models.user import User
 from backend.models.auth_session import AuthSession
 from backend.models.security_audit import SecurityAudit
 from backend.models.request import Request
+from backend.models.maintenance_event import MaintenanceEvent
 from backend.models.request_attachment import RequestAttachment
 from backend.models.device import Device
 from backend.models.log import Log

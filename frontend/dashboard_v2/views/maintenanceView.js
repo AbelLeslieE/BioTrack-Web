@@ -95,6 +95,7 @@ function renderMaintenance() {
                     <button type="button" data-maintenance-tab="Open"><i data-lucide="inbox"></i><span>Open</span><em data-maintenance-count="Open">0</em></button>
                     <button type="button" data-maintenance-tab="In Progress"><i data-lucide="wrench"></i><span>In progress</span><em data-maintenance-count="In Progress">0</em></button>
                     <button type="button" data-maintenance-tab="Awaiting Parts"><i data-lucide="package-search"></i><span>Awaiting parts</span><em data-maintenance-count="Awaiting Parts">0</em></button>
+                    <button type="button" data-maintenance-tab="Awaiting Verification"><i data-lucide="shield-check"></i><span>Verification</span><em data-maintenance-count="Awaiting Verification">0</em></button>
                     <button type="button" data-maintenance-tab="completed"><i data-lucide="circle-check"></i><span>Completed</span><em data-maintenance-count="completed">0</em></button>
                 </nav>
 
@@ -199,6 +200,7 @@ function updateMaintenanceTabCounts() {
         Open: maintenanceCalls.filter(call => call.status === "Open").length,
         "In Progress": maintenanceCalls.filter(call => call.status === "In Progress").length,
         "Awaiting Parts": maintenanceCalls.filter(call => call.status === "Awaiting Parts").length,
+        "Awaiting Verification": maintenanceCalls.filter(call => call.status === "Awaiting Verification").length,
         completed: maintenanceCalls.filter(call => ["Completed", "Closed"].includes(call.status)).length,
     };
     Object.entries(counts).forEach(([key, value]) => {
@@ -250,6 +252,7 @@ function renderMaintenanceBoard(calls) {
         { key: "Assigned", label: "Assigned", icon: "user-check" },
         { key: "In Progress", label: "In progress", icon: "wrench" },
         { key: "Awaiting Parts", label: "Awaiting parts", icon: "package-search" },
+        { key: "Awaiting Verification", label: "Verification", icon: "shield-check" },
         { key: "Completed", label: "Completed", icon: "circle-check-big" },
     ];
     board.innerHTML = columns.map(column => {
@@ -264,7 +267,11 @@ function renderMaintenanceBoard(calls) {
 
 function maintenanceBoardCard(call) {
     const technicians = maintenanceTechnicians.filter(item => !item.service_team || item.service_team === call.service_team);
-    const options = technicians.map(item => `<option value="${escapeHTML(item.username)}" ${item.username === call.assigned_to_username ? "selected" : ""}>${escapeHTML(item.name)}</option>`).join("");
+    const options = technicians.map(item => {
+        const selected = item.username === call.assigned_to_username;
+        const disabled = !item.available && !selected;
+        return `<option value="${escapeHTML(item.username)}" ${selected ? "selected" : ""} ${disabled ? "disabled" : ""}>${escapeHTML(item.name)}${item.status && item.status !== "Available" ? ` (${escapeHTML(item.status)})` : ""}</option>`;
+    }).join("");
     const priority = maintenancePriorityMeta(call.priority);
     return `<article class="maintenance-board-card" data-ticket-id="${Number(call.id)}">
         <button type="button" class="maintenance-board-open" onclick="openTicket(${Number(call.id)})">
@@ -356,7 +363,7 @@ function maintenanceTeamIcon(team) {
 function getStatusBadge(status) {
     const meta = ({
         Open: ["open", "circle-dot"], Assigned: ["assigned", "user-check"], "In Progress": ["progress", "wrench"],
-        "Awaiting Parts": ["awaiting", "package-search"], "External Service": ["external", "truck"], Calibration: ["calibration", "gauge"],
+        "Awaiting Parts": ["awaiting", "package-search"], "Awaiting Verification": ["verification", "shield-check"], "External Service": ["external", "truck"], Calibration: ["calibration", "gauge"],
         Completed: ["completed", "circle-check-big"], Closed: ["closed", "lock-keyhole"],
     })[status] || ["open", "circle-dot"];
     return `<span class="status ${meta[0]}"><i data-lucide="${meta[1]}"></i>${escapeHTML(status || "Open")}</span>`;

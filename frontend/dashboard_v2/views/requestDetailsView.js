@@ -285,6 +285,19 @@ async function renderRequestDetails() {
 
         </div>
 
+        <div id="repairVerificationCard" class="request-card repair-verification-card" hidden>
+            <div class="card-title">
+                <i data-lucide="shield-check"></i>
+                <h3>Verify the Repair</h3>
+            </div>
+            <p>Please confirm whether the equipment is now working correctly. If it is not resolved, BioTrack will automatically reopen the call for the maintenance team.</p>
+            <textarea id="repairVerificationNote" maxlength="2000" placeholder="Add a short verification note (required when reopening)"></textarea>
+            <div class="repair-verification-actions">
+                <button type="button" class="is-reopen" onclick="submitRepairVerification(false)"><i data-lucide="rotate-ccw"></i> Issue remains — reopen</button>
+                <button type="button" class="is-verified" onclick="submitRepairVerification(true)"><i data-lucide="circle-check-big"></i> Working — close call</button>
+            </div>
+        </div>
+
     </div>
 
     `;

@@ -197,6 +197,10 @@ def complete_pm(
     schedule.department_response = "Pending"
     schedule.department_response_note = None
     schedule.department_response_at = None
+    schedule.original_scheduled_date = None
+    schedule.rescheduled_at = None
+    schedule.rescheduled_by = None
+    schedule.reschedule_reason = None
 
     db.commit()
 

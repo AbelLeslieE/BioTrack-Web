@@ -20,7 +20,9 @@ CREATE TABLE IF NOT EXISTS users (
     password_changed_at TIMESTAMP,
     mfa_enabled BOOLEAN NOT NULL DEFAULT 0,
     mfa_secret TEXT,
-    mfa_pending_secret TEXT
+    mfa_pending_secret TEXT,
+    unavailable_on DATE,
+    availability_note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -259,7 +261,25 @@ CREATE TABLE IF NOT EXISTS requests (
     spare_parts TEXT DEFAULT '',
     stock_deducted BOOLEAN NOT NULL DEFAULT 0,
     parts_reserved BOOLEAN NOT NULL DEFAULT 0,
-    parts_cost REAL NOT NULL DEFAULT 0
+    parts_cost REAL NOT NULL DEFAULT 0,
+    service_cost REAL NOT NULL DEFAULT 0,
+    verification_status TEXT NOT NULL DEFAULT 'Not Required',
+    verification_note TEXT,
+    verified_at TIMESTAMP,
+    reopened_at TIMESTAMP,
+    reopen_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS maintenance_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    occurred_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    actor_username TEXT,
+    actor_name TEXT,
+    actor_role TEXT,
+    note TEXT,
+    FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS request_attachments (
@@ -398,6 +418,10 @@ CREATE TABLE IF NOT EXISTS pm_schedules (
     department_response TEXT NOT NULL DEFAULT 'Pending',
     department_response_note TEXT,
     department_response_at TIMESTAMP,
+    original_scheduled_date DATE,
+    rescheduled_at TIMESTAMP,
+    rescheduled_by TEXT,
+    reschedule_reason TEXT,
     checklist_completed BOOLEAN DEFAULT 0,
     remarks TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

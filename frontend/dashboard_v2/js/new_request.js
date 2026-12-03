@@ -462,9 +462,11 @@ async function submitRequest(event) {
         sessionStorage.removeItem(REQUEST_DRAFT_KEY);
         showSuccess({
             title: "Request submitted",
-            message: data.ward_boy_pickup_requested
-                ? `Ticket ${data.ticket_number} was created. A Ward Boy pickup job is also available.`
-                : `Ticket ${data.ticket_number} was created and sent to the engineering team.`,
+            message: [
+                `Ticket ${data.ticket_number} was created.`,
+                data.assignment_message || "The call was sent to the engineering team.",
+                data.ward_boy_pickup_requested ? "A Ward Boy pickup job is also available." : "",
+            ].filter(Boolean).join(" "),
             buttonText: "Create another request",
             onClose() {
                 sessionStorage.removeItem("qrMaintenancePrefill");

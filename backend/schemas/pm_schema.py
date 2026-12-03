@@ -69,6 +69,11 @@ class PMDepartmentResponse(BaseModel):
     )
 
 
+class PMReschedule(BaseModel):
+    scheduled_date: date
+    reason: str = Field(min_length=3, max_length=1000)
+
+
 # ==========================================
 # RESPONSE MODEL
 # ==========================================

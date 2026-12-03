@@ -13,7 +13,7 @@ function renderWardBoyTransport(ticket) {
     const tasks = Array.isArray(ticket.ward_boy_tasks) ? ticket.ward_boy_tasks : [];
     const pickup = tasks.find(task => task.movement_type === "Pickup");
     const returnTask = tasks.find(task => task.movement_type === "Return");
-    const repairCompleted = ["Completed", "Closed"].includes(ticket.status);
+    const repairCompleted = ["Awaiting Verification", "Completed", "Closed"].includes(ticket.status);
     const taskRows = tasks.map(task => `
         <article class="ticket-transport-job">
             <span class="ticket-transport-job-icon"><i data-lucide="${task.movement_type === "Return" ? "undo-2" : "package-open"}"></i></span>
@@ -159,6 +159,9 @@ async function loadTicket() {
 
         const ticket = await res.json();
 
+        if (!res.ok) throw new Error(ticket.detail || "Unable to load ticket.");
+        await fetch(`/api/engineer/ticket/${currentTicketId}/viewed`, { method: "POST" });
+
         container.innerHTML = `
 
         <div class="ticket-grid">
@@ -280,6 +283,8 @@ async function loadTicket() {
 
                             <option>Calibration</option>
 
+                            <option>Awaiting Verification</option>
+
                             <option>Completed</option>
 
                             <option>Closed</option>
@@ -354,6 +359,15 @@ async function loadTicket() {
 
                 <div class="ticket-parts-cost"><span><i data-lucide="receipt-indian-rupee"></i> Repair parts cost</span><strong id="ticketPartsCost">${new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(ticket.parts_cost || 0)}</strong><small id="ticketReservationState">${ticket.parts_reserved ? "Parts reserved for this repair" : ticket.stock_deducted ? "Inventory deducted" : "No parts reserved"}</small></div>
 
+                <label class="ticket-service-cost"><span>Additional repair/service cost</span><small>External service, labour or travel cost not taken from inventory</small><input id="ticketServiceCost" type="number" min="0" step="0.01" value="${Number(ticket.service_cost || 0).toFixed(2)}"></label>
+
+                <div class="ticket-repair-summary ${ticket.replacement_recommended ? "is-warning" : ""}">
+                    <div><span>Total for this repair</span><strong>${formatTicketCurrency(ticket.total_repair_cost)}</strong></div>
+                    <div><span>Cumulative repair cost</span><strong>${formatTicketCurrency(ticket.cumulative_repair_cost)}</strong></div>
+                    <div><span>40% replacement threshold</span><strong>${ticket.asset_purchase_value ? formatTicketCurrency(ticket.replacement_threshold) : "Purchase value unavailable"}</strong></div>
+                    ${ticket.replacement_recommended ? '<p><i data-lucide="triangle-alert"></i><strong>Replacement Recommended</strong> — cumulative repairs have reached 40% of the original purchase value.</p>' : ""}
+                </div>
+
                 <div id="sparePartsPicker" class="spare-parts-picker">
                     Loading available spare parts...
                 </div>
@@ -404,6 +418,14 @@ async function loadTicket() {
 
         document.getElementById("ticketStatus").value =
             ticket.status;
+
+        if (["Awaiting Verification", "Completed", "Closed"].includes(ticket.status)) {
+            ["ticketStatus", "engineerNotes", "workDone", "ticketServiceCost"].forEach(id => {
+                const field = document.getElementById(id);
+                if (field) field.disabled = true;
+            });
+            document.querySelectorAll(".ticket-actions .ticket-btn").forEach(button => button.disabled = true);
+        }
 
         window.currentTicketServiceTeam = ticket.service_team;
 
@@ -557,6 +579,8 @@ async function updateTicket(start = false, complete = false) {
 
                     complete_work: complete
 
+                    ,service_cost: Number(document.getElementById("ticketServiceCost")?.value || 0)
+
                 })
 
             }
@@ -672,6 +696,10 @@ function completeWork(){
 
     updateTicket(false, true);
 
+}
+
+function formatTicketCurrency(value) {
+    return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(Number(value || 0));
 }
 
 // ==========================================
@@ -858,7 +886,10 @@ async function initializeTicketAssignment(ticket) {
         const response = await fetch(`/api/engineer/technicians?service_team=${encodeURIComponent(ticket.service_team || "")}`);
         if (!response.ok) throw new Error("Unable to load technicians.");
         ticketTechnicians = await response.json();
-        select.innerHTML = '<option value="">Unassigned</option>' + ticketTechnicians.map(technician => `<option value="${escapeHTML(technician.username)}" ${technician.username === ticket.assigned_to_username ? "selected" : ""}>${escapeHTML(technician.name)}</option>`).join("");
+        select.innerHTML = '<option value="">Unassigned</option>' + ticketTechnicians.map(technician => {
+            const selected = technician.username === ticket.assigned_to_username;
+            return `<option value="${escapeHTML(technician.username)}" ${selected ? "selected" : ""} ${!technician.available && !selected ? "disabled" : ""}>${escapeHTML(technician.name)}${technician.status && technician.status !== "Available" ? ` (${escapeHTML(technician.status)})` : ""}</option>`;
+        }).join("");
     } catch (error) {
         select.innerHTML = '<option value="">Technicians unavailable</option>';
     }

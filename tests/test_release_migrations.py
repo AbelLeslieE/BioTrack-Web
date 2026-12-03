@@ -32,6 +32,19 @@ class ReleaseMigrationTests(unittest.TestCase):
             self.assertEqual(set(inspector.get_table_names()), set(Base.metadata.tables))
             self.assertIn("file_data", {column["name"] for column in inspector.get_columns("asset_documents")})
             self.assertIn("file_data", {column["name"] for column in inspector.get_columns("request_attachments")})
+            self.assertIn("maintenance_events", inspector.get_table_names())
+            self.assertTrue(
+                {"service_cost", "verification_status", "verification_note", "verified_at", "reopened_at", "reopen_count"}
+                .issubset({column["name"] for column in inspector.get_columns("requests")})
+            )
+            self.assertTrue(
+                {"original_scheduled_date", "rescheduled_at", "rescheduled_by", "reschedule_reason"}
+                .issubset({column["name"] for column in inspector.get_columns("pm_schedules")})
+            )
+            self.assertTrue(
+                {"unavailable_on", "availability_note"}
+                .issubset({column["name"] for column in inspector.get_columns("users")})
+            )
             with engine.begin() as connection:
                 connection.execute(text("INSERT INTO users (username, password_hash, role) VALUES ('release-finance', 'x', 'Business')"))
                 self.assertEqual(connection.execute(text("SELECT role FROM users WHERE username='release-finance'")).scalar(), "Business")

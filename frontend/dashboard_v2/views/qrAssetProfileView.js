@@ -10,6 +10,14 @@ function qrProfileDate(value) {
     return Number.isNaN(parsed.getTime()) ? qrProfileEscape(value) : parsed.toLocaleDateString();
 }
 
+function qrProfileCurrency(value) {
+    return new Intl.NumberFormat("en-IN", {
+        style: "currency",
+        currency: "INR",
+        maximumFractionDigits: 2,
+    }).format(Number(value || 0));
+}
+
 function qrProfileValue(value) {
     if (value === null || value === undefined || value === "") return "—";
     if (typeof value === "boolean") return value ? "Yes" : "No";
@@ -164,7 +172,9 @@ function renderQRMaintenanceOverview(maintenance) {
                 ${qrProfileMetric("PM status", maintenance.pm_status || "Not scheduled", "shield-check", "green")}
                 ${qrProfileMetric("Open calls", maintenance.open_maintenance_calls || 0, "wrench", "orange")}
                 ${qrProfileMetric("Repairs completed", maintenance.completed_repairs || 0, "badge-check", "cyan")}
+                ${qrProfileMetric("Cumulative repair cost", qrProfileCurrency(maintenance.cumulative_repair_cost), "receipt-indian-rupee", maintenance.replacement_recommended ? "orange" : "green")}
             </div>
+            ${maintenance.replacement_recommended ? `<div class="qr-replacement-alert"><i data-lucide="triangle-alert"></i><div><strong>Replacement Recommended</strong><p>Repair costs have exceeded 40% of this asset’s original purchase value (${qrProfileCurrency(maintenance.replacement_threshold)}).</p></div></div>` : ""}
         </section>`;
 }
 

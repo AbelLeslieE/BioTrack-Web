@@ -2,7 +2,7 @@
 # IMPORTS
 # ==========================================
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, Column, Date, DateTime, Integer, String, Text
 
 from backend.models.base import Base
 
@@ -48,3 +48,8 @@ class User(Base):
     mfa_secret = Column(Text)
 
     mfa_pending_secret = Column(Text)
+
+    # Engineers can opt out of automatic dispatch for one calendar day. The
+    # date-based flag expires without a scheduler or administrator action.
+    unavailable_on = Column(Date)
+    availability_note = Column(Text)

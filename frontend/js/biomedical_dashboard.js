@@ -46,10 +46,20 @@ async function initializeEngineerDashboard() {
 
     initializeEngineerButtons();
 
+    await refreshWaitingCallDispatch();
+
     await loadEngineerDashboard();
 
     startEngineerAutoRefresh();
 
+}
+
+async function refreshWaitingCallDispatch() {
+    try {
+        await fetch("/api/engineer/dispatch-waiting", { method: "POST" });
+    } catch (error) {
+        console.error("Automatic dispatch refresh failed", error);
+    }
 }
 
 /* ==========================================================
@@ -72,6 +82,8 @@ async function loadEngineerDashboard() {
 
         updateEngineerKPIs(data);
 
+        renderEngineerAvailability(data.availability);
+
         renderAssignedCalls(data.assigned || []);
 
         renderEquipmentStatus(data);
@@ -86,6 +98,53 @@ async function loadEngineerDashboard() {
 
     }
 
+}
+
+function renderEngineerAvailability(availability) {
+    const panel = document.getElementById("engineerAvailability");
+    const status = document.getElementById("engineerAvailabilityStatus");
+    const detail = document.getElementById("engineerAvailabilityDetail");
+    const button = document.getElementById("engineerAvailabilityButton");
+    if (!panel || !status || !detail || !button || !availability) return;
+    panel.className = `engineer-availability is-${String(availability.status || "available").toLowerCase()}`;
+    status.textContent = availability.status || "Available";
+    detail.textContent = availability.absent_today
+        ? "You will not receive new calls today."
+        : availability.status === "Busy"
+            ? `${availability.active_ticket || "An active call"} keeps you out of the dispatch pool.`
+            : "You can receive the next call for your engineering team.";
+    button.disabled = false;
+    button.dataset.absent = availability.absent_today ? "true" : "false";
+    button.textContent = availability.absent_today ? "Mark available" : "Mark absent today";
+}
+
+async function toggleEngineerAbsence() {
+    const button = document.getElementById("engineerAvailabilityButton");
+    if (!button || button.disabled) return;
+    const absentToday = button.dataset.absent !== "true";
+    const previousText = button.textContent;
+    try {
+        button.disabled = true;
+        button.textContent = "Updating…";
+        const response = await fetch("/api/engineer/availability", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ absent_today: absentToday, note: absentToday ? "Absent today" : "" }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || "Unable to update availability.");
+        renderEngineerAvailability(result);
+        const moved = Array.isArray(result.released_calls) ? result.released_calls.length : 0;
+        BioTrackToast.success(
+            absentToday ? "Marked absent for today" : "Availability restored",
+            moved ? `${moved} waiting call${moved === 1 ? " was" : "s were"} returned to automatic dispatch.` : absentToday ? "You will not receive new calls today." : "You can receive new calls when you are free."
+        );
+        await loadEngineerDashboard();
+    } catch (error) {
+        BioTrackToast.error("Availability not changed", error.message);
+        button.disabled = false;
+        button.textContent = previousText;
+    }
 }
 
 /* ==========================================================
@@ -475,3 +534,4 @@ window.startEngineerDashboard =
 window.renderElectricalDashboard = renderElectricalDashboard;
 window.renderITDashboard = renderITDashboard;
 window.navigateToEngineerHome = navigateToEngineerHome;
+window.toggleEngineerAbsence = toggleEngineerAbsence;

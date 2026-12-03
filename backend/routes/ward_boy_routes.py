@@ -163,7 +163,7 @@ def request_ward_boy(
 ):
     request = _request_for_task(db, payload.request_id)
     _ensure_request_access(request, current_user, payload.movement_type)
-    if payload.movement_type == "Return" and request.status not in {"Completed", "Closed"}:
+    if payload.movement_type == "Return" and request.status not in {"Awaiting Verification", "Completed", "Closed"}:
         raise HTTPException(status_code=422, detail="Complete the repair before requesting return transport.")
     try:
         task = create_ward_boy_task(

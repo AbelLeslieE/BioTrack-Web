@@ -64,6 +64,11 @@ class PMSchedule(Base):
 
     department_response_at = Column(DateTime)
 
+    original_scheduled_date = Column(Date)
+    rescheduled_at = Column(DateTime)
+    rescheduled_by = Column(String)
+    reschedule_reason = Column(Text)
+
     checklist_completed = Column(
         Boolean,
         default=False

@@ -7,8 +7,9 @@ from backend.schemas.pm_schema import (
     PMComplete,
     PMResponse,
     PMDepartmentResponse,
+    PMReschedule,
 )
-from datetime import datetime
+from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -21,10 +22,6 @@ from backend.services.service_team import scope_to_team
 
 from backend.services.pm_service import (
     complete_pm,
-    get_dashboard_statistics,
-    get_due_pm,
-    get_overdue_pm,
-    get_upcoming_pm,
     update_all_pm_status
 )
 from backend.auth import get_current_user, require_roles
@@ -36,7 +33,7 @@ from backend.auth import get_current_user, require_roles
 router = APIRouter(
     prefix="/api/pm",
     tags=["Preventive Maintenance"],
-    dependencies=[Depends(require_roles("Manager", "BME"))],
+    dependencies=[Depends(require_roles("Manager", "BME", "Electrical", "IT"))],
 )
 
 department_user_router = APIRouter(
@@ -62,6 +59,12 @@ def serialize_pm_schedule(schedule: PMSchedule) -> dict:
         "department_response": schedule.department_response or "Pending",
         "department_response_note": schedule.department_response_note or "",
         "department_response_at": schedule.department_response_at,
+        "service_team": asset.service_team if asset else "Biomedical",
+        "engineer_id": schedule.engineer_id,
+        "original_scheduled_date": schedule.original_scheduled_date,
+        "rescheduled_at": schedule.rescheduled_at,
+        "rescheduled_by": schedule.rescheduled_by or "",
+        "reschedule_reason": schedule.reschedule_reason or "",
     }
 
 
@@ -95,6 +98,8 @@ def respond_to_department_pm_schedule(
     response = payload.response.strip().title()
     if response not in {"Approved", "Denied"}:
         raise HTTPException(status_code=422, detail="Choose Approved or Denied.")
+    if response == "Denied" and not (payload.note or "").strip():
+        raise HTTPException(status_code=422, detail="Add a short reason so the engineering team can reschedule.")
 
     schedule = (
         db.query(PMSchedule)
@@ -127,7 +132,6 @@ def pm_form_data(
     """Return one consistent data set for the PM scheduling drawer."""
     assets = (
         scope_to_team(db.query(Asset), Asset, current_user)
-        .filter(Asset.service_team == "Biomedical")
         .order_by(Asset.equipment_name.asc())
         .all()
     )
@@ -143,12 +147,10 @@ def pm_form_data(
         for asset in assets
         if asset.department and asset.department.strip()
     )
-    engineers = (
-        db.query(User)
-        .filter(User.role == "BME")
-        .order_by(User.name.asc(), User.username.asc())
-        .all()
-    )
+    engineer_query = db.query(User).filter(User.role.in_(("BME", "Electrical", "IT")))
+    if current_user.role != "Manager":
+        engineer_query = engineer_query.filter(User.role == current_user.role)
+    engineers = engineer_query.order_by(User.name.asc(), User.username.asc()).all()
     return {
         "departments": sorted(departments),
         "assets": [
@@ -158,6 +160,7 @@ def pm_form_data(
                 "asset_code": asset.asset_code,
                 "department": asset.department,
                 "pm_frequency": asset.pm_frequency,
+                "service_team": asset.service_team,
             }
             for asset in assets
         ],
@@ -165,15 +168,31 @@ def pm_form_data(
             {
                 "id": engineer.id,
                 "name": engineer.name or engineer.username,
+                "service_team": {"BME": "Biomedical", "Electrical": "Electrical", "IT": "IT"}.get(engineer.role),
             }
             for engineer in engineers
         ],
     }
 
 @router.get("/dashboard")
-def dashboard(db: Session = Depends(get_db)):
-
-    return get_dashboard_statistics(db)
+def dashboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    update_all_pm_status(db)
+    query = scope_to_team(
+        db.query(PMSchedule).join(Asset, PMSchedule.asset_id == Asset.id),
+        Asset,
+        current_user,
+    )
+    schedules = query.all()
+    return {
+        "total": len(schedules),
+        "upcoming": sum(item.status == "Upcoming" for item in schedules),
+        "due": sum(item.status == "Due" for item in schedules),
+        "overdue": sum(item.status == "Overdue" for item in schedules),
+        "completed": sum(item.status == "Completed" for item in schedules),
+    }
 
 
 # ==========================================
@@ -181,11 +200,22 @@ def dashboard(db: Session = Depends(get_db)):
 # ==========================================
 
 @router.get("/all")
-def all_pm(db: Session = Depends(get_db)):
+def all_pm(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
 
     update_all_pm_status(db)
 
-    schedules = db.query(PMSchedule).order_by(PMSchedule.scheduled_date.asc()).all()
+    schedules = (
+        scope_to_team(
+            db.query(PMSchedule).join(Asset, PMSchedule.asset_id == Asset.id),
+            Asset,
+            current_user,
+        )
+        .order_by(PMSchedule.scheduled_date.asc())
+        .all()
+    )
     return [serialize_pm_schedule(schedule) for schedule in schedules]
 
 
@@ -193,10 +223,27 @@ def all_pm(db: Session = Depends(get_db)):
 # UPCOMING PM
 # ==========================================
 
-@router.get("/upcoming")
-def upcoming_pm(db: Session = Depends(get_db)):
+def _team_schedules_by_status(db: Session, current_user: User, status: str) -> list[dict]:
+    update_all_pm_status(db)
+    schedules = (
+        scope_to_team(
+            db.query(PMSchedule).join(Asset, PMSchedule.asset_id == Asset.id),
+            Asset,
+            current_user,
+        )
+        .filter(PMSchedule.status == status)
+        .order_by(PMSchedule.scheduled_date.asc())
+        .all()
+    )
+    return [serialize_pm_schedule(schedule) for schedule in schedules]
 
-    return get_upcoming_pm(db)
+
+@router.get("/upcoming")
+def upcoming_pm(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _team_schedules_by_status(db, current_user, "Upcoming")
 
 
 # ==========================================
@@ -204,9 +251,11 @@ def upcoming_pm(db: Session = Depends(get_db)):
 # ==========================================
 
 @router.get("/due")
-def due_pm(db: Session = Depends(get_db)):
-
-    return get_due_pm(db)
+def due_pm(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _team_schedules_by_status(db, current_user, "Due")
 
 
 # ==========================================
@@ -214,9 +263,11 @@ def due_pm(db: Session = Depends(get_db)):
 # ==========================================
 
 @router.get("/overdue")
-def overdue_pm(db: Session = Depends(get_db)):
-
-    return get_overdue_pm(db)
+def overdue_pm(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _team_schedules_by_status(db, current_user, "Overdue")
 
 
 # ==========================================
@@ -226,12 +277,18 @@ def overdue_pm(db: Session = Depends(get_db)):
 @router.get("/{schedule_id}")
 def get_schedule(
     schedule_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-
-    schedule = db.query(PMSchedule).filter(
-        PMSchedule.id == schedule_id
-    ).first()
+    schedule = (
+        scope_to_team(
+            db.query(PMSchedule).join(Asset, PMSchedule.asset_id == Asset.id),
+            Asset,
+            current_user,
+        )
+        .filter(PMSchedule.id == schedule_id)
+        .first()
+    )
 
     if schedule is None:
 
@@ -240,7 +297,7 @@ def get_schedule(
             detail="PM Schedule not found"
         )
 
-    return schedule
+    return serialize_pm_schedule(schedule)
 
 
 # ==========================================
@@ -254,21 +311,24 @@ def create_schedule(
     current_user: User = Depends(get_current_user),
 ):
     department = request.department.strip()
+    if request.scheduled_date < date.today():
+        raise HTTPException(status_code=422, detail="PM visits cannot be scheduled in the past.")
     asset = (
         scope_to_team(db.query(Asset), Asset, current_user)
-        .filter(Asset.id == request.asset_id, Asset.service_team == "Biomedical")
+        .filter(Asset.id == request.asset_id)
         .first()
     )
     if not asset:
-        raise HTTPException(status_code=404, detail="Selected biomedical asset was not found.")
+        raise HTTPException(status_code=404, detail="Selected engineering asset was not found.")
     if asset.department and asset.department.strip() != department:
         raise HTTPException(
             status_code=422,
             detail="This asset is assigned to a different department.",
         )
     engineer = db.get(User, request.engineer_id) if request.engineer_id else None
-    if not engineer or engineer.role != "BME":
-        raise HTTPException(status_code=422, detail="Select a biomedical engineer.")
+    expected_role = {"Biomedical": "BME", "Electrical": "Electrical", "IT": "IT"}.get(asset.service_team)
+    if not engineer or engineer.role != expected_role:
+        raise HTTPException(status_code=422, detail=f"Select an engineer from the {asset.service_team} team.")
     duplicate = (
         db.query(PMSchedule)
         .filter(
@@ -315,6 +375,59 @@ def create_schedule(
 
     return schedule
 
+
+@router.patch("/{schedule_id}/reschedule")
+def reschedule_pm_visit(
+    schedule_id: int,
+    payload: PMReschedule,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    schedule = (
+        scope_to_team(
+            db.query(PMSchedule).join(Asset, PMSchedule.asset_id == Asset.id),
+            Asset,
+            current_user,
+        )
+        .filter(PMSchedule.id == schedule_id)
+        .with_for_update()
+        .first()
+    )
+    if not schedule:
+        raise HTTPException(status_code=404, detail="PM schedule not found.")
+    if schedule.status == "Completed":
+        raise HTTPException(status_code=409, detail="Completed PM visits cannot be rescheduled.")
+    if schedule.scheduled_date == payload.scheduled_date:
+        raise HTTPException(status_code=422, detail="Choose a different PM date.")
+    if payload.scheduled_date < date.today():
+        raise HTTPException(status_code=422, detail="The new PM date cannot be in the past.")
+    duplicate = (
+        db.query(PMSchedule)
+        .filter(
+            PMSchedule.id != schedule.id,
+            PMSchedule.asset_id == schedule.asset_id,
+            PMSchedule.scheduled_date == payload.scheduled_date,
+            PMSchedule.status != "Completed",
+        )
+        .first()
+    )
+    if duplicate:
+        raise HTTPException(status_code=409, detail="This asset already has a PM visit on that date.")
+
+    if schedule.original_scheduled_date is None:
+        schedule.original_scheduled_date = schedule.scheduled_date
+    schedule.scheduled_date = payload.scheduled_date
+    schedule.rescheduled_at = datetime.now()
+    schedule.rescheduled_by = current_user.name or current_user.username
+    schedule.reschedule_reason = payload.reason.strip()
+    schedule.department_response = "Pending"
+    schedule.department_response_note = None
+    schedule.department_response_at = None
+    schedule.status = "Due" if payload.scheduled_date == date.today() else "Upcoming"
+    db.commit()
+    db.refresh(schedule)
+    return {"success": True, "schedule": serialize_pm_schedule(schedule)}
+
 # ==========================================
 # COMPLETE PM
 # ==========================================
@@ -323,8 +436,20 @@ def create_schedule(
 def complete_schedule(
     schedule_id: int,
     request: PMComplete,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    allowed = (
+        scope_to_team(
+            db.query(PMSchedule).join(Asset, PMSchedule.asset_id == Asset.id),
+            Asset,
+            current_user,
+        )
+        .filter(PMSchedule.id == schedule_id)
+        .first()
+    )
+    if not allowed:
+        raise HTTPException(status_code=404, detail="PM Schedule not found")
 
     result = complete_pm(
 
@@ -358,14 +483,18 @@ def complete_schedule(
 @router.delete("/{schedule_id}")
 def delete_schedule(
     schedule_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-
-    schedule = db.query(PMSchedule).filter(
-
-        PMSchedule.id == schedule_id
-
-    ).first()
+    schedule = (
+        scope_to_team(
+            db.query(PMSchedule).join(Asset, PMSchedule.asset_id == Asset.id),
+            Asset,
+            current_user,
+        )
+        .filter(PMSchedule.id == schedule_id)
+        .first()
+    )
 
     if schedule is None:
 

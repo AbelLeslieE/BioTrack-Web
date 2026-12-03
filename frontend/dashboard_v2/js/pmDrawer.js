@@ -11,7 +11,10 @@ function initializePMDrawer() {
     document.getElementById("pmCancelButton")?.addEventListener("click", closePMDrawer);
     document.getElementById("pmScheduleButton")?.addEventListener("click", savePMSchedule);
     document.getElementById("pmDepartment")?.addEventListener("change", event => populateDepartmentAssets(event.target.value));
-    document.getElementById("pmEquipment")?.addEventListener("change", event => setPMFrequencyFromAsset(event.target.value));
+    document.getElementById("pmEquipment")?.addEventListener("change", event => {
+        setPMFrequencyFromAsset(event.target.value);
+        populatePMEngineers(event.target.value);
+    });
     document.addEventListener("keydown", event => {
         if (event.key === "Escape" && pmDrawerOverlay()?.classList.contains("active")) closePMDrawer();
     });
@@ -59,12 +62,12 @@ async function loadPMDrawerData() {
             engineers: Array.isArray(result.engineers) ? result.engineers : [],
         };
         department.innerHTML = '<option value="">Select Department</option>' + pmFormData.departments.map(item => `<option value="${pmDrawerEscape(item)}">${pmDrawerEscape(item)}</option>`).join("");
-        engineer.innerHTML = '<option value="">Assign Biomedical Engineer</option>' + pmFormData.engineers.map(item => `<option value="${item.id}">${pmDrawerEscape(item.name)}</option>`).join("");
+        engineer.innerHTML = '<option value="">Select equipment first</option>';
         if (!pmFormData.departments.length) {
             department.innerHTML = '<option value="">No department users are available</option>';
         }
         if (!pmFormData.engineers.length) {
-            engineer.innerHTML = '<option value="">No biomedical engineer is available</option>';
+            engineer.innerHTML = '<option value="">No engineer is available</option>';
         }
     } catch (error) {
         console.error(error);
@@ -89,7 +92,8 @@ function populateDepartmentAssets(department) {
         equipment.innerHTML += `<option value="${asset.id}">${pmDrawerEscape(asset.equipment_name || asset.asset_code || "Unnamed asset")}${assignment}</option>`;
     });
     equipment.disabled = matching.length === 0;
-    if (!matching.length) equipment.innerHTML = '<option value="">No biomedical assets are available</option>';
+    if (!matching.length) equipment.innerHTML = '<option value="">No engineering assets are available</option>';
+    document.getElementById("pmEngineer").innerHTML = '<option value="">Select equipment first</option>';
 }
 
 function setPMFrequencyFromAsset(assetId) {
@@ -102,6 +106,14 @@ function setPMFrequencyFromAsset(assetId) {
     }
 }
 
+function populatePMEngineers(assetId) {
+    const asset = pmFormData.assets.find(item => String(item.id) === String(assetId));
+    const select = document.getElementById("pmEngineer");
+    const engineers = asset ? pmFormData.engineers.filter(item => item.service_team === asset.service_team) : [];
+    select.innerHTML = `<option value="">Assign ${pmDrawerEscape(asset?.service_team || "engineering")} engineer</option>` + engineers.map(item => `<option value="${item.id}">${pmDrawerEscape(item.name)}</option>`).join("");
+    if (asset && !engineers.length) select.innerHTML = `<option value="">No ${pmDrawerEscape(asset.service_team)} engineer is available</option>`;
+}
+
 async function savePMSchedule() {
     const department = document.getElementById("pmDepartment").value;
     const equipment = document.getElementById("pmEquipment").value;
@@ -110,7 +122,7 @@ async function savePMSchedule() {
     const remarks = document.getElementById("pmRemarks").value.trim();
     const button = document.getElementById("pmScheduleButton");
     if (!department || !equipment || !engineer || !selectedPMDate) {
-        BioTrackToast.warning("Complete the PM schedule", "Select a department, equipment and biomedical engineer.");
+        BioTrackToast.warning("Complete the PM schedule", "Select a department, equipment and matching engineer.");
         return;
     }
     if (!Number.isInteger(frequency) || frequency <= 0) {
