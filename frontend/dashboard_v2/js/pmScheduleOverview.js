@@ -35,6 +35,10 @@ function renderEngineeringPMSchedules(schedules) {
               <div class="pm-overview-response"><b class="pm-overview-response-badge ${pmOverviewClass(item.department_response)}">${pmOverviewEscape(item.department_response || "Pending")}</b><small>Department response</small>${item.department_response_note ? `<p>“${pmOverviewEscape(item.department_response_note)}”</p>` : ""}</div>
               <div class="pm-overview-actions">
                 ${item.status !== "Completed" ? `<button type="button" onclick="openPMReschedule(${Number(item.id)}, '${pmOverviewEscape(item.scheduled_date)}')"><i data-lucide="calendar-clock"></i> Reschedule</button>` : ""}
+                ${item.status !== "Completed" && item.department_response !== "Denied"
+                    ? `<button type="button" onclick="openPMCompletion(${Number(item.id)}, '${pmOverviewEscape(item.scheduled_date)}')"><i data-lucide="circle-check"></i> Complete</button>`
+                    : ""}
+                ${item.department_response === "Denied" && item.status !== "Completed" ? '<small>Reschedule before completing.</small>' : ""}
                 <a class="pm-overview-calendar-link" href="${pmOverviewGoogleCalendarUrl(item)}" target="_blank" rel="noopener noreferrer" aria-label="Add ${pmOverviewEscape(item.equipment_name || "PM visit")} to Google Calendar"><i data-lucide="calendar-plus"></i> Calendar</a>
               </div>
             </article>
@@ -135,3 +139,53 @@ async function submitPMReschedule(scheduleId) {
 window.openPMReschedule = openPMReschedule;
 window.closePMReschedule = closePMReschedule;
 window.submitPMReschedule = submitPMReschedule;
+
+function closePMCompletion() {
+    document.getElementById("pmCompleteOverlay")?.remove();
+}
+
+function openPMCompletion(scheduleId, scheduledDate) {
+    closePMCompletion();
+    const overlay = document.createElement("div");
+    overlay.id = "pmCompleteOverlay";
+    overlay.className = "pm-reschedule-overlay";
+    overlay.innerHTML = `
+      <section class="pm-reschedule-dialog" role="dialog" aria-modal="true" aria-labelledby="pmCompleteTitle">
+        <div><span><i data-lucide="circle-check"></i></span><div><h3 id="pmCompleteTitle">Complete PM visit</h3><p>Confirm only after the work is finished. BioTrack will save the visit and schedule the next one.</p></div></div>
+        <label>Completion notes (optional)<textarea id="pmCompleteRemarks" maxlength="2000" placeholder="What checks or maintenance did you perform?"></textarea></label>
+        <footer><button type="button" class="secondary">Cancel</button><button type="button" class="primary">Confirm completion</button></footer>
+      </section>`;
+    const confirm = overlay.querySelector(".primary");
+    overlay.querySelector(".secondary").onclick = closePMCompletion;
+    confirm.onclick = () => submitPMCompletion(scheduleId, scheduledDate, confirm);
+    overlay.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !confirm.disabled) closePMCompletion();
+    });
+    document.body.appendChild(overlay);
+    overlay.querySelector("#pmCompleteRemarks").focus();
+    if (window.lucide) lucide.createIcons();
+}
+
+async function submitPMCompletion(scheduleId, scheduledDate, button) {
+    if (button.disabled) return;
+    const remarks = document.getElementById("pmCompleteRemarks")?.value.trim() || "";
+    try {
+        button.disabled = true;
+        const response = await fetch(`/api/pm/${scheduleId}/complete`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scheduled_date: scheduledDate, remarks }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || "Unable to complete this PM visit.");
+        closePMCompletion();
+        BioTrackToast.success("PM visit completed", "The visit was recorded and the next date is on the schedule.");
+        await loadEngineeringPMSchedules();
+    } catch (error) {
+        BioTrackToast.error("Completion not saved", error.message);
+    } finally {
+        if (button.isConnected) button.disabled = false;
+    }
+}
+
+window.openPMCompletion = openPMCompletion;

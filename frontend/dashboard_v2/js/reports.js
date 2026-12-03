@@ -480,6 +480,23 @@ function applyReportsChartTheme(){
     Chart.defaults.borderColor = reportsChartGridColor();
 }
 
+function refreshVisibleReportsChartTheme() {
+    if (typeof Chart === "undefined") return;
+    applyReportsChartTheme();
+    const gridColor = reportsChartGridColor();
+    for (const id of ["reportsOverviewChart", "reportsStatusChart", "reportsCategoryChart", "reportsDepartmentChart", "reportsDowntimeChart"]) {
+        const canvas = document.getElementById(id);
+        const chart = canvas && Chart.getChart(canvas);
+        if (!chart) continue;
+        for (const scale of Object.values(chart.options.scales || {})) {
+            if (scale.ticks) scale.ticks.color = Chart.defaults.color;
+            if (scale.grid && scale.grid.display !== false) scale.grid.color = gridColor;
+        }
+        chart.update("none");
+    }
+}
+window.addEventListener("biotrack:themechange", refreshVisibleReportsChartTheme);
+
 function initializeReportsCharts(){
 
     createReportsOverviewChart();

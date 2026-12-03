@@ -12,9 +12,11 @@ from backend.models.pm_history import PMHistory
 from backend.models.pm_schedule import PMSchedule
 from backend.models.request import Request
 from backend.models.user import User
-from backend.services.pm_service import complete_pm
+from backend.schemas.pm_schema import QRPMComplete
+from backend.services.pm_service import calculate_pm_status, complete_pm
 from backend.services.qr_service import generate_qr, generate_qr_png, qr_url_for_asset_code
 from backend.services.service_team import scope_to_team
+from backend.services.repair_costs import incurred_cost_components
 
 
 router = APIRouter(
@@ -24,12 +26,14 @@ router = APIRouter(
 )
 
 
-def _visible_asset(db: Session, current_user: User, asset_id: int) -> Asset:
+def _visible_asset(db: Session, current_user: User, asset_id: int, *, lock: bool = False) -> Asset:
     query = scope_to_team(db.query(Asset), Asset, current_user)
     if current_user.role == "User":
         if not current_user.department:
             raise HTTPException(status_code=404, detail="Asset not found for your department.")
         query = query.filter(Asset.department == current_user.department)
+    if lock:
+        query = query.with_for_update(of=Asset)
     asset = query.filter(Asset.id == asset_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found for your portal.")
@@ -49,26 +53,29 @@ def _maintenance_data(db: Session, asset: Asset) -> dict:
         .order_by(PMSchedule.scheduled_date.asc(), PMSchedule.id.asc())
         .all()
     )
-    upcoming = next((item for item in schedules if item.status != "Completed"), None)
+    upcoming = next((item for item in schedules if not item.completed_date and item.status != "Completed"), None)
 
     identifiers = [
         value for value in (asset.asset_code, asset.equipment_no, asset.serial_number)
         if value
     ]
-    repair_query = db.query(Request).filter(Request.equipment_identifier.in_(identifiers))
+    repair_query = db.query(Request).filter(
+        Request.equipment_identifier.in_(identifiers),
+        Request.service_team == asset.service_team,
+    )
     repair_calls = repair_query.order_by(Request.call_received_datetime.desc()).all() if identifiers else []
     completed_repairs = [item for item in repair_calls if item.status in {"Awaiting Verification", "Completed", "Closed"}]
     cumulative_repair_cost = round(sum(
-        (item.parts_cost or 0) + (item.service_cost or 0)
-        for item in repair_calls
-        if item.fixed_datetime
+        sum(incurred_cost_components(item)) for item in repair_calls
     ), 2)
     replacement_threshold = round((asset.purchase_value or 0) * 0.40, 2)
 
     return {
         "last_pm_date": histories[0].completed_date if histories else None,
         "next_pm_date": upcoming.scheduled_date if upcoming else None,
-        "pm_status": upcoming.status if upcoming else "Not scheduled",
+        "pm_status": calculate_pm_status(upcoming) if upcoming else "Not scheduled",
+        "pm_schedule_id": upcoming.id if upcoming else None,
+        "pm_department_response": upcoming.department_response if upcoming else None,
         "pm_frequency_days": upcoming.frequency_days if upcoming else asset.pm_frequency,
         "open_maintenance_calls": sum(item.status not in {"Completed", "Closed"} for item in repair_calls),
         "completed_repairs": len(completed_repairs),
@@ -253,7 +260,10 @@ def get_qr_asset_profile(
                 "purchase_date": asset.purchase_date,
             },
             "maintenance": maintenance,
-            "actions": {"can_start_maintenance_call": False, "can_complete_pm": True},
+            "actions": {
+                "can_start_maintenance_call": False,
+                "can_complete_pm": bool(maintenance["pm_frequency_days"] and maintenance["pm_department_response"] != "Denied"),
+            },
         }
 
     if role == "manager":
@@ -295,19 +305,25 @@ def get_qr_asset_profile(
 )
 def complete_qr_preventive_maintenance(
     asset_id: int,
+    payload: QRPMComplete,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Record an engineer-confirmed PM visit and roll the schedule forward."""
-    asset = _visible_asset(db, current_user, asset_id)
+    asset = _visible_asset(db, current_user, asset_id, lock=True)
     schedule = (
         db.query(PMSchedule)
-        .filter(PMSchedule.asset_id == asset.id, PMSchedule.status != "Completed")
+        .filter(PMSchedule.asset_id == asset.id, PMSchedule.completed_date.is_(None), PMSchedule.status != "Completed")
         .order_by(PMSchedule.scheduled_date.asc(), PMSchedule.id.asc())
         .first()
     )
 
-    if not schedule:
+    if schedule:
+        if payload.schedule_id != schedule.id or payload.scheduled_date != schedule.scheduled_date:
+            raise HTTPException(status_code=409, detail="The PM visit changed. Reopen the equipment profile and try again.")
+    else:
+        if payload.schedule_id is not None or payload.scheduled_date is not None:
+            raise HTTPException(status_code=409, detail="The PM visit changed. Reopen the equipment profile and try again.")
         if not asset.pm_frequency:
             raise HTTPException(
                 status_code=409,
@@ -329,12 +345,10 @@ def complete_qr_preventive_maintenance(
         db,
         schedule.id,
         current_user.name or current_user.username,
+        expected_scheduled_date=payload.scheduled_date or date.today(),
         remarks="Completed from the equipment QR profile.",
         engineer_id=current_user.id,
     )
-    if result is None:
-        raise HTTPException(status_code=409, detail="The PM schedule could not be completed.")
-
     return {
         "success": True,
         "message": "Preventive maintenance completed successfully.",

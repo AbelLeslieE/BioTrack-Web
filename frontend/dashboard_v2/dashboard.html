@@ -36,12 +36,20 @@
          CSS
     =========================================== -->
 
-    <link rel="stylesheet" href="/static/dashboard_v2/dist/dashboard.bundle.css?v=20261122-1">
+    <link rel="stylesheet" href="/static/dashboard_v2/dist/dashboard.bundle.css?v=20261203-dark-1">
 
 
 </head>
 
 <body>
+<script id="biotrack-theme-bootstrap">
+    try {
+        const theme = localStorage.getItem("biotrack-theme");
+        const dark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.body.classList.toggle("dark-theme", dark);
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+    } catch {}
+</script>
 
 <div class="dashboard">
 
@@ -214,7 +222,7 @@
 
 <script src="/static/vendor/chart.umd.min.js?v=4.5.1-local1"></script>
 <script src="/static/vendor/html5-qrcode.min.js?v=2.3.8"></script>
-<script src="/static/dashboard_v2/dist/dashboard.bundle.js?v=20261122-1"></script>
+<script src="/static/dashboard_v2/dist/dashboard.bundle.js?v=20261203-dark-1"></script>
 
 
 <script>

@@ -1,4 +1,4 @@
-const CACHE_VERSION = "biotrack-shell-v34";
+const CACHE_VERSION = "biotrack-shell-v36";
 const OFFLINE_URL = "/offline";
 const PRECACHE_URLS = [
     OFFLINE_URL,

@@ -4,6 +4,8 @@
 
 from datetime import date, timedelta
 
+from fastapi import HTTPException
+from sqlalchemy import case, update
 from sqlalchemy.orm import Session
 
 from backend.models.pm_schedule import PMSchedule
@@ -64,12 +66,19 @@ def update_all_pm_status(db: Session):
     Refresh status of every schedule.
     """
 
-    schedules = db.query(PMSchedule).all()
-
-    for schedule in schedules:
-
-        schedule.status = calculate_pm_status(schedule)
-
+    today = date.today()
+    current_status = case(
+        (PMSchedule.completed_date.is_not(None), "Completed"),
+        (PMSchedule.scheduled_date > today, "Upcoming"),
+        (PMSchedule.scheduled_date == today, "Due"),
+        else_="Overdue",
+    )
+    db.execute(
+        update(PMSchedule)
+        .where(PMSchedule.status.is_distinct_from(current_status))
+        .values(status=current_status)
+        .execution_options(synchronize_session=False)
+    )
     db.commit()
 
 
@@ -126,85 +135,90 @@ def complete_pm(
     db: Session,
     schedule_id: int,
     engineer_name: str,
+    *,
+    expected_scheduled_date: date,
     remarks: str = "",
     engineer_id: int | None = None,
-):
+) -> PMSchedule:
+    """Close the exact visit and advance its cadence in one transaction."""
+    schedule = db.get(PMSchedule, schedule_id)
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="PM schedule not found.")
 
-    """
-    Complete Preventive Maintenance.
-    """
-
-    schedule = db.query(PMSchedule).filter(
-        PMSchedule.id == schedule_id
-    ).first()
-
-    if not schedule:
-        return None
-
-    asset = db.query(Asset).filter(
-        Asset.id == schedule.asset_id
-    ).first()
-
+    asset = db.get(Asset, schedule.asset_id)
     completed_on = date.today()
-    status_before = schedule.status or "Due"
-    schedule.completed_date = completed_on
+    frequency = schedule.frequency_days or (asset.pm_frequency if asset else None)
+    if asset is None or not frequency or frequency <= 0:
+        raise HTTPException(status_code=409, detail="Set a valid PM frequency before completing this visit.")
 
-    schedule.status = "Completed"
+    old_status = calculate_pm_status(schedule)
+    result = db.execute(
+        update(PMSchedule)
+        .where(
+            PMSchedule.id == schedule_id,
+            PMSchedule.scheduled_date == expected_scheduled_date,
+            PMSchedule.completed_date.is_(None),
+            PMSchedule.status != "Completed",
+            PMSchedule.department_response != "Denied",
+        )
+        .values(status="Completed", completed_date=completed_on, checklist_completed=True)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        db.refresh(schedule)
+        if schedule.completed_date is not None or schedule.status == "Completed":
+            detail = "This PM visit was already completed. Refresh the schedule."
+        elif schedule.scheduled_date != expected_scheduled_date:
+            detail = "This PM visit was rescheduled. Refresh before recording completion."
+        elif schedule.department_response == "Denied":
+            detail = "The department declined this visit. Reschedule it or get a new department response before completing it."
+        else:
+            detail = "This PM visit changed. Refresh before recording completion."
+        raise HTTPException(status_code=409, detail=detail)
 
-    history = PMHistory(
-
+    db.add(PMHistory(
         asset_id=schedule.asset_id,
-
         pm_schedule_id=schedule.id,
-
         engineer_id=engineer_id,
-
         engineer_name=engineer_name,
-
-        scheduled_date=schedule.scheduled_date,
-
+        scheduled_date=expected_scheduled_date,
         completed_date=completed_on,
-
         remarks=remarks,
-
         checklist_status="Completed",
+        status_before=old_status,
+        status_after="Completed",
+    ))
 
-        status_before=status_before,
-
-        status_after="Completed"
-
+    next_pm_date = calculate_next_pm_date(asset, completed_on=completed_on, frequency_days=frequency)
+    asset.pm_frequency = frequency
+    next_schedule = (
+        db.query(PMSchedule)
+        .filter(
+            PMSchedule.asset_id == asset.id,
+            PMSchedule.id != schedule.id,
+            PMSchedule.scheduled_date == next_pm_date,
+            PMSchedule.completed_date.is_(None),
+            PMSchedule.status != "Completed",
+        )
+        .order_by(PMSchedule.id)
+        .first()
     )
-
-    db.add(history)
-
-    next_pm_date = calculate_next_pm_date(
-        asset,
-        completed_on=completed_on,
-        frequency_days=schedule.frequency_days,
-    )
-    if next_pm_date is None:
-        db.rollback()
-        return None
-
-    asset.pm_frequency = schedule.frequency_days
-    schedule.scheduled_date = next_pm_date
-
-    schedule.completed_date = None
-
-    schedule.status = "Upcoming"
-
-    # The following PM cycle needs a new response from the department.
-    schedule.department_response = "Pending"
-    schedule.department_response_note = None
-    schedule.department_response_at = None
-    schedule.original_scheduled_date = None
-    schedule.rescheduled_at = None
-    schedule.rescheduled_by = None
-    schedule.reschedule_reason = None
+    if next_schedule is None:
+        next_schedule = PMSchedule(
+            asset_id=asset.id,
+            department=asset.department or schedule.department,
+            location=asset.location or schedule.location,
+            engineer_id=schedule.engineer_id,
+            scheduled_date=next_pm_date,
+            frequency_days=frequency,
+            status="Upcoming",
+            department_response="Pending",
+            remarks=schedule.remarks,
+        )
+        db.add(next_schedule)
 
     db.commit()
-
-    return schedule
+    return next_schedule
 
 
 # ==========================================

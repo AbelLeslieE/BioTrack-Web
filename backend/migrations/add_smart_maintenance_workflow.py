@@ -16,6 +16,9 @@ def migrate() -> bool:
     pm_columns = {column["name"] for column in inspector.get_columns("pm_schedules")}
     request_additions = {
         "service_cost": "FLOAT NOT NULL DEFAULT 0",
+        "consumed_spare_parts": "TEXT",
+        "incurred_parts_cost": "FLOAT",
+        "incurred_service_cost": "FLOAT",
         "verification_status": "VARCHAR NOT NULL DEFAULT 'Not Required'",
         "verification_note": "TEXT",
         "verified_at": "TIMESTAMP",

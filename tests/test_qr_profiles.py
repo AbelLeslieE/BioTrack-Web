@@ -10,6 +10,7 @@ from backend.models.asset import Asset
 from backend.models.pm_history import PMHistory
 from backend.models.pm_schedule import PMSchedule
 from backend.models.request import Request
+from backend.schemas.pm_schema import QRPMComplete
 from backend.routes.qr_routes import (
     complete_qr_preventive_maintenance,
     get_qr_asset_profile,
@@ -149,8 +150,11 @@ class QRRoleProfileTests(unittest.TestCase):
 
     def test_engineer_confirmation_records_pm_and_rolls_schedule_forward(self):
         before_count = self.db.query(PMHistory).count()
+        old_date = self.schedule.scheduled_date
+        payload = QRPMComplete(schedule_id=self.schedule.id, scheduled_date=old_date)
         result = complete_qr_preventive_maintenance(
             self.asset.id,
+            payload,
             self.db,
             self.user("IT", user_id=44),
         )
@@ -159,11 +163,41 @@ class QRRoleProfileTests(unittest.TestCase):
         newest = self.db.query(PMHistory).order_by(PMHistory.id.desc()).first()
         self.assertTrue(result["success"])
         self.assertEqual(result["last_pm_date"], date.today())
-        self.assertEqual(self.schedule.scheduled_date, date.today() + timedelta(days=90))
-        self.assertEqual(self.schedule.status, "Upcoming")
+        self.assertEqual(result["next_pm_date"], date.today() + timedelta(days=90))
+        self.assertEqual(self.schedule.scheduled_date, old_date)
+        self.assertEqual(self.schedule.status, "Completed")
         self.assertEqual(self.db.query(PMHistory).count(), before_count + 1)
         self.assertEqual(newest.engineer_id, 44)
         self.assertEqual(newest.completed_date, date.today())
+
+        with self.assertRaises(HTTPException) as retry:
+            complete_qr_preventive_maintenance(self.asset.id, payload, self.db, self.user("IT"))
+        self.assertEqual(retry.exception.status_code, 409)
+        self.assertEqual(self.db.query(PMHistory).count(), before_count + 1)
+
+    def test_engineer_cannot_complete_declined_visit_through_qr(self):
+        self.schedule.department_response = "Denied"
+        self.db.commit()
+        view = get_qr_asset_profile(self.asset.id, self.db, self.user("IT"))
+        self.assertFalse(view["actions"]["can_complete_pm"])
+
+        payload = QRPMComplete(schedule_id=self.schedule.id, scheduled_date=self.schedule.scheduled_date)
+        with self.assertRaises(HTTPException) as denied:
+            complete_qr_preventive_maintenance(self.asset.id, payload, self.db, self.user("IT"))
+        self.assertEqual(denied.exception.status_code, 409)
+        self.assertIn("declined", denied.exception.detail)
+
+    def test_first_unscheduled_visit_cannot_be_replayed(self):
+        self.schedule.completed_date = date.today() - timedelta(days=85)
+        self.schedule.status = "Completed"
+        self.db.commit()
+        payload = QRPMComplete(schedule_id=None, scheduled_date=None)
+        result = complete_qr_preventive_maintenance(self.asset.id, payload, self.db, self.user("IT"))
+        self.assertEqual(result["next_pm_date"], date.today() + timedelta(days=90))
+        with self.assertRaises(HTTPException) as retry:
+            complete_qr_preventive_maintenance(self.asset.id, payload, self.db, self.user("IT"))
+        self.assertEqual(retry.exception.status_code, 409)
+
 
 
 if __name__ == "__main__":

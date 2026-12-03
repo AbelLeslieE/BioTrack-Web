@@ -130,7 +130,9 @@ function renderEngineerQRProfile(profile) {
         ${renderQRMaintenanceOverview(maintenance)}
         <section class="qr-profile-section qr-engineer-pm-action">
             <div><span>Preventive maintenance</span><h2>Complete this PM visit</h2><p>Only confirm after the preventive-maintenance work has actually been completed on this equipment.</p></div>
-            <button type="button" onclick="openQRPMConfirmation(${Number(asset.id)})"><i data-lucide="calendar-check-2"></i> Update Preventive Maintenance</button>
+            ${profile.actions?.can_complete_pm
+                ? `<button type="button" onclick="openQRPMConfirmation(${Number(asset.id)})"><i data-lucide="calendar-check-2"></i> Update Preventive Maintenance</button>`
+                : `<p>${maintenance.pm_department_response === "Denied" ? "The department declined this visit. Use the PM page to reschedule it." : "Set a preventive-maintenance frequency before recording a visit."}</p>`}
         </section>
         ${renderQRHistoryTables(maintenance)}`;
 }
@@ -224,7 +226,15 @@ async function confirmQRPMCompletion(assetId) {
         button.disabled = true;
         button.textContent = "Updating…";
         errorElement.textContent = "";
-        const response = await fetch(`/api/qr/profile/${assetId}/complete-pm`, { method: "POST" });
+        const maintenance = currentQRProfile.maintenance;
+        const response = await fetch(`/api/qr/profile/${assetId}/complete-pm`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                schedule_id: maintenance.pm_schedule_id ?? null,
+                scheduled_date: maintenance.next_pm_date ?? null,
+            }),
+        });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || "Preventive maintenance could not be updated.");
         dialog.close();

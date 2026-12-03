@@ -141,7 +141,7 @@ async function submitDepartmentPMResponse() {
         return;
     }
     try {
-        const response = await fetch(`/api/user/pm-schedule/${schedule.id}/response`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ response: pendingDepartmentPMResponse, note }) });
+        const response = await fetch(`/api/user/pm-schedule/${schedule.id}/response`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scheduled_date: schedule.scheduled_date, response: pendingDepartmentPMResponse, note }) });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || "Unable to save your response.");
         const index = departmentPMSchedules.findIndex(item => item.id === schedule.id);

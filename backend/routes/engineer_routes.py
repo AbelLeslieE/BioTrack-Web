@@ -26,6 +26,7 @@ from backend.services.engineer_dispatch import (
     team_for_engineer,
 )
 from backend.services.ward_boy_service import serialize_ward_boy_task
+from backend.services.repair_costs import incurred_cost_components, incurred_cost_expression
 
 
 ENGINEER_ROLES = ("Manager", "BME", "Electrical", "IT")
@@ -40,6 +41,8 @@ VALID_STATUSES = {
     "Completed",
     "Closed",
 }
+
+LOCKED_REPAIR_STATUSES = {"Awaiting Verification", "Completed", "Closed"}
 
 router = APIRouter(
     prefix="/api/engineer",
@@ -71,9 +74,19 @@ def _saved_spare_parts(value: str | None) -> list[dict]:
     """Read structured parts from new tickets while tolerating legacy free text."""
     try:
         parts = json.loads(value or "[]")
-        return parts if isinstance(parts, list) else []
     except (TypeError, json.JSONDecodeError):
         return []
+    quantities: dict[int, int] = defaultdict(int)
+    for part in parts if isinstance(parts, list) else []:
+        if not isinstance(part, dict):
+            continue
+        inventory_id, quantity = part.get("inventory_id"), part.get("quantity")
+        if type(inventory_id) is int and inventory_id > 0 and type(quantity) is int and quantity > 0:
+            quantities[inventory_id] += quantity
+    return [
+        {"inventory_id": inventory_id, "quantity": quantity}
+        for inventory_id, quantity in sorted(quantities.items())
+    ]
 
 
 def _normalise_spare_parts(parts: list["SparePartUse"]) -> list[dict]:
@@ -106,6 +119,28 @@ def _inventory_items_for_parts(db: Session, service_team: str, *part_lists: list
 
 def _part_quantity_map(parts: list[dict]) -> dict[int, int]:
     return {part["inventory_id"]: part["quantity"] for part in parts}
+
+
+def _consumed_spare_parts(ticket: Request) -> list[dict]:
+    if ticket.consumed_spare_parts is not None:
+        return _saved_spare_parts(ticket.consumed_spare_parts)
+    # Older releases stored consumed quantities in the same field as selections.
+    return _saved_spare_parts(ticket.spare_parts) if ticket.stock_deducted else []
+
+
+def _additional_spare_parts(selected_parts: list[dict], consumed_parts: list[dict]) -> list[dict]:
+    selected = _part_quantity_map(selected_parts)
+    consumed = _part_quantity_map(consumed_parts)
+    if any(selected.get(item, 0) < quantity for item, quantity in consumed.items()):
+        raise HTTPException(
+            status_code=409,
+            detail="Previously consumed spare parts cannot be removed or reduced.",
+        )
+    return [
+        {"inventory_id": item, "quantity": quantity - consumed.get(item, 0)}
+        for item, quantity in sorted(selected.items())
+        if quantity > consumed.get(item, 0)
+    ]
 
 
 def _sync_spare_part_reservations(
@@ -168,27 +203,30 @@ def _parts_cost(parts: list[dict], items_by_id: dict[int, Inventory]) -> float:
 
 
 def _repair_cost_summary(db: Session, ticket: Request) -> dict:
-    asset = (
-        db.query(Asset)
-        .filter(
-            (Asset.asset_code == ticket.equipment_identifier)
-            | (Asset.equipment_no == ticket.equipment_identifier)
+    identifier = ticket.equipment_identifier
+    asset = None
+    if identifier:
+        asset = (
+            db.query(Asset)
+            .filter(
+                (
+                    (Asset.asset_code == identifier)
+                    | (Asset.equipment_no == identifier)
+                    | (Asset.serial_number == identifier)
+                ),
+                Asset.service_team == ticket.service_team,
+            )
+            .first()
         )
-        .first()
+    identifiers = (
+        {value for value in (asset.asset_code, asset.equipment_no, asset.serial_number) if value}
+        if asset else {identifier} if identifier else set()
     )
     cumulative = (
-        db.query(
-            func.coalesce(
-                func.sum(func.coalesce(Request.parts_cost, 0) + func.coalesce(Request.service_cost, 0)),
-                0,
-            )
-        )
-        .filter(
-            Request.equipment_identifier == ticket.equipment_identifier,
-            Request.fixed_datetime.is_not(None),
-        )
+        db.query(func.coalesce(func.sum(incurred_cost_expression()), 0))
+        .filter(Request.equipment_identifier.in_(identifiers), Request.service_team == ticket.service_team)
         .scalar()
-        or 0
+        if identifiers else sum(incurred_cost_components(ticket))
     )
     purchase_value = float(asset.purchase_value or 0) if asset else 0
     threshold = round(purchase_value * 0.40, 2)
@@ -289,6 +327,9 @@ def get_ticket(
         .all()
     )
 
+    saved_parts = _saved_spare_parts(ticket.spare_parts)
+    consumed_parts = _consumed_spare_parts(ticket)
+    incurred_parts_cost, incurred_service_cost = incurred_cost_components(ticket)
     return {
         "id": ticket.id,
         "ticket": ticket.ticket_number,
@@ -310,7 +351,11 @@ def get_ticket(
         "notes": ticket.engineer_notes or "",
         "work_done": ticket.work_done or "",
         "downtime": ticket.final_downtime_hours or 0,
-        "spare_parts": _saved_spare_parts(ticket.spare_parts),
+        "spare_parts": saved_parts,
+        "consumed_spare_parts": consumed_parts,
+        "pending_spare_parts": _additional_spare_parts(saved_parts, consumed_parts),
+        "incurred_parts_cost": incurred_parts_cost,
+        "incurred_service_cost": incurred_service_cost,
         "stock_deducted": ticket.stock_deducted,
         "parts_reserved": ticket.parts_reserved,
         "parts_cost": ticket.parts_cost or 0,
@@ -385,7 +430,7 @@ class TicketUpdate(BaseModel):
     spare_parts: list[SparePartUse] = Field(default_factory=list)
     start_work: bool = False
     complete_work: bool = False
-    service_cost: float = Field(default=0, ge=0, le=100_000_000)
+    service_cost: float | None = Field(default=None, ge=0, le=100_000_000)
 
 
 class AssignmentUpdate(BaseModel):
@@ -581,7 +626,14 @@ def update_ticket(
         raise HTTPException(status_code=404, detail="Maintenance call not found.")
     if payload.status not in VALID_STATUSES:
         raise HTTPException(status_code=422, detail="Invalid maintenance status.")
-    if not payload.complete_work and payload.status in {"Awaiting Verification", "Completed", "Closed"}:
+    if ticket.status in LOCKED_REPAIR_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail="This repair is locked unless the department reopens it.",
+        )
+    if payload.start_work and payload.complete_work:
+        raise HTTPException(status_code=422, detail="Start and complete the repair separately.")
+    if not payload.complete_work and payload.status in LOCKED_REPAIR_STATUSES:
         raise HTTPException(
             status_code=422,
             detail="Use Complete Repair, then let the department verify and close the call.",
@@ -589,28 +641,32 @@ def update_ticket(
 
     selected_parts = _normalise_spare_parts(payload.spare_parts)
     saved_parts = _saved_spare_parts(ticket.spare_parts)
-    next_status = "In Progress" if payload.start_work else "Awaiting Verification" if payload.complete_work else payload.status
-    completing = next_status in {"Awaiting Verification", "Completed", "Closed"}
-
-    if ticket.stock_deducted and selected_parts != saved_parts:
+    consumed_parts = _consumed_spare_parts(ticket)
+    selected_additions = _additional_spare_parts(selected_parts, consumed_parts)
+    saved_additions = _additional_spare_parts(saved_parts, consumed_parts)
+    incurred_parts, incurred_service = incurred_cost_components(ticket)
+    service_cost = round(payload.service_cost if payload.service_cost is not None else (ticket.service_cost or 0), 2)
+    if service_cost < incurred_service:
         raise HTTPException(
             status_code=409,
-            detail="Spare parts cannot be changed after stock has been deducted.",
+            detail="Total service cost cannot be less than the cost from completed repair attempts.",
         )
-    if not ticket.stock_deducted:
-        items_by_id = _sync_spare_part_reservations(
-            db,
-            ticket,
-            selected_parts,
-            saved_parts,
-        )
-        ticket.parts_cost = _parts_cost(selected_parts, items_by_id)
-        if completing:
-            _consume_reserved_parts(ticket, selected_parts, items_by_id)
+
+    items_by_id = _sync_spare_part_reservations(db, ticket, selected_additions, saved_additions)
+    ticket.parts_cost = round(incurred_parts + _parts_cost(selected_additions, items_by_id), 2)
+    ticket.consumed_spare_parts = json.dumps(consumed_parts)
+    ticket.incurred_parts_cost = incurred_parts
+    ticket.incurred_service_cost = incurred_service
+    next_status = "In Progress" if payload.start_work else "Awaiting Verification" if payload.complete_work else payload.status
+    if payload.complete_work:
+        _consume_reserved_parts(ticket, selected_additions, items_by_id)
+        ticket.consumed_spare_parts = json.dumps(selected_parts)
+        ticket.incurred_parts_cost = ticket.parts_cost
+        ticket.incurred_service_cost = service_cost
 
     ticket.engineer_notes = payload.engineer_notes
     ticket.work_done = payload.work_done
-    ticket.service_cost = round(payload.service_cost, 2)
+    ticket.service_cost = service_cost
     ticket.spare_parts = json.dumps(selected_parts)
     ticket.status = next_status
 

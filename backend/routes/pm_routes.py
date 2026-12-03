@@ -105,12 +105,15 @@ def respond_to_department_pm_schedule(
         db.query(PMSchedule)
         .join(Asset, PMSchedule.asset_id == Asset.id)
         .filter(PMSchedule.id == schedule_id, Asset.department == current_user.department)
+        .with_for_update(of=PMSchedule)
         .first()
     )
     if not schedule:
         raise HTTPException(status_code=404, detail="PM schedule not found for your department.")
-    if schedule.status == "Completed":
+    if schedule.completed_date is not None or schedule.status == "Completed":
         raise HTTPException(status_code=409, detail="Completed PM schedules cannot be changed.")
+    if schedule.scheduled_date != payload.scheduled_date:
+        raise HTTPException(status_code=409, detail="This PM visit was rescheduled. Refresh before responding.")
 
     schedule.department_response = response
     schedule.department_response_note = (payload.note or "").strip()
@@ -147,7 +150,7 @@ def pm_form_data(
         for asset in assets
         if asset.department and asset.department.strip()
     )
-    engineer_query = db.query(User).filter(User.role.in_(("BME", "Electrical", "IT")))
+    engineer_query = db.query(User).filter(User.role.in_(("BME", "Electrical", "IT")), User.is_active.is_(True))
     if current_user.role != "Manager":
         engineer_query = engineer_query.filter(User.role == current_user.role)
     engineers = engineer_query.order_by(User.name.asc(), User.username.asc()).all()
@@ -316,6 +319,7 @@ def create_schedule(
     asset = (
         scope_to_team(db.query(Asset), Asset, current_user)
         .filter(Asset.id == request.asset_id)
+        .with_for_update(of=Asset)
         .first()
     )
     if not asset:
@@ -327,7 +331,7 @@ def create_schedule(
         )
     engineer = db.get(User, request.engineer_id) if request.engineer_id else None
     expected_role = {"Biomedical": "BME", "Electrical": "Electrical", "IT": "IT"}.get(asset.service_team)
-    if not engineer or engineer.role != expected_role:
+    if not engineer or not engineer.is_active or engineer.role != expected_role:
         raise HTTPException(status_code=422, detail=f"Select an engineer from the {asset.service_team} team.")
     duplicate = (
         db.query(PMSchedule)
@@ -390,7 +394,7 @@ def reschedule_pm_visit(
             current_user,
         )
         .filter(PMSchedule.id == schedule_id)
-        .with_for_update()
+        .with_for_update(of=PMSchedule)
         .first()
     )
     if not schedule:
@@ -439,40 +443,33 @@ def complete_schedule(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # Lock the asset first, like QR completion and manual schedule creation.
+    # This serializes changes to the asset's recurring schedule.
     allowed = (
         scope_to_team(
-            db.query(PMSchedule).join(Asset, PMSchedule.asset_id == Asset.id),
+            db.query(Asset).join(PMSchedule, Asset.id == PMSchedule.asset_id),
             Asset,
             current_user,
         )
         .filter(PMSchedule.id == schedule_id)
+        .with_for_update(of=Asset)
         .first()
     )
     if not allowed:
         raise HTTPException(status_code=404, detail="PM Schedule not found")
 
-    result = complete_pm(
-
+    next_schedule = complete_pm(
         db,
-
         schedule_id,
-
-        request.engineer_name,
-
-        request.remarks
-
+        current_user.name or current_user.username,
+        expected_scheduled_date=request.scheduled_date,
+        remarks=request.remarks,
+        engineer_id=current_user.id,
     )
-
-    if result is None:
-
-        raise HTTPException(
-            status_code=404,
-            detail="PM Schedule not found"
-        )
-
     return {
-        "message": "PM Completed Successfully",
-        "next_pm_date": result.scheduled_date
+        "message": "PM completed successfully.",
+        "next_pm_date": next_schedule.scheduled_date,
+        "next_schedule_id": next_schedule.id,
     }
 
 
@@ -505,6 +502,9 @@ def delete_schedule(
             detail="PM Schedule not found"
 
         )
+
+    if schedule.completed_date is not None or schedule.status == "Completed" or schedule.history:
+        raise HTTPException(status_code=409, detail="A visit with PM history cannot be deleted.")
 
     db.delete(schedule)
 

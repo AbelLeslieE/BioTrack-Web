@@ -976,6 +976,11 @@ const electricalMenu = `
     <span>Assets</span>
 </a>
 
+<a href="#" class="nav-item" data-page="pm">
+    <i data-lucide="calendar-range"></i>
+    <span>Preventive Maintenance</span>
+</a>
+
 <a href="#" class="nav-item" data-page="inventory">
     <i data-lucide="boxes"></i>
     <span>Inventory & Parts</span>
@@ -1016,6 +1021,11 @@ const itMenu = `
 <a href="#" class="nav-item" data-page="assets">
     <i data-lucide="laptop"></i>
     <span>Assets</span>
+</a>
+
+<a href="#" class="nav-item" data-page="pm">
+    <i data-lucide="calendar-range"></i>
+    <span>Preventive Maintenance</span>
 </a>
 
 <a href="#" class="nav-item" data-page="inventory">
@@ -1224,7 +1234,7 @@ document.addEventListener("DOMContentLoaded", () => {
 (function () {
     "use strict";
 
-    const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+    const systemTheme = window.matchMedia?.("(prefers-color-scheme: dark)");
     const profilePhotoPattern = /^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/=\r\n]+$/i;
 
     function isSafeProfilePhoto(source) {
@@ -1233,18 +1243,30 @@ document.addEventListener("DOMContentLoaded", () => {
             && profilePhotoPattern.test(source);
     }
 
+    function storedPreference(key, fallback = "") {
+        try {
+            return localStorage.getItem(key) || fallback;
+        } catch {
+            return fallback;
+        }
+    }
+
     function applyBioTrackPreferences() {
-        const selectedTheme = localStorage.getItem("biotrack-theme") || "light";
-        const useDark = selectedTheme === "dark" || (selectedTheme === "system" && systemTheme.matches);
+        const selectedTheme = storedPreference("biotrack-theme", "light");
+        const useDark = selectedTheme === "dark" || (selectedTheme === "system" && Boolean(systemTheme?.matches));
+        const changed = document.body.classList.contains("dark-theme") !== useDark;
         document.body.classList.toggle("dark-theme", useDark);
         document.documentElement.style.colorScheme = useDark ? "dark" : "light";
+        const themeColor = document.querySelector('meta[name="theme-color"]');
+        if (themeColor) themeColor.content = useDark ? "#08111f" : "#f5f7fb";
 
-        const density = localStorage.getItem("biotrack-density") || "comfortable";
+        const density = storedPreference("biotrack-density", "comfortable");
         document.body.classList.toggle("compact-density", density === "compact");
+        if (changed) window.dispatchEvent(new CustomEvent("biotrack:themechange"));
     }
 
     function applySavedProfilePhoto() {
-        const source = localStorage.getItem(`biotrack-profile-photo:${localStorage.getItem("username") || "user"}`);
+        const source = storedPreference(`biotrack-profile-photo:${storedPreference("username", "user")}`);
         if (!isSafeProfilePhoto(source)) return;
         [document.getElementById("topAvatar"), document.getElementById("sidebarAvatar")].forEach(element => {
             if (!element) return;
@@ -1256,12 +1278,18 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     window.applyBioTrackPreferences = applyBioTrackPreferences;
+    // Keep controls, status bar and density in sync with the initial page theme.
+    applyBioTrackPreferences();
     document.addEventListener("DOMContentLoaded", () => {
-        applyBioTrackPreferences();
         window.setTimeout(applySavedProfilePhoto, 0);
     });
-    systemTheme.addEventListener("change", () => {
-        if ((localStorage.getItem("biotrack-theme") || "light") === "system") applyBioTrackPreferences();
+    const applySystemPreference = () => {
+        if (storedPreference("biotrack-theme", "light") === "system") applyBioTrackPreferences();
+    };
+    if (systemTheme?.addEventListener) systemTheme.addEventListener("change", applySystemPreference);
+    else systemTheme?.addListener?.(applySystemPreference);
+    window.addEventListener("storage", ({ key }) => {
+        if (!key || key === "biotrack-theme" || key === "biotrack-density") applyBioTrackPreferences();
     });
 }());
 ;
@@ -2744,7 +2772,7 @@ async function submitDepartmentPMResponse() {
         return;
     }
     try {
-        const response = await fetch(`/api/user/pm-schedule/${schedule.id}/response`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ response: pendingDepartmentPMResponse, note }) });
+        const response = await fetch(`/api/user/pm-schedule/${schedule.id}/response`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scheduled_date: schedule.scheduled_date, response: pendingDepartmentPMResponse, note }) });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || "Unable to save your response.");
         const index = departmentPMSchedules.findIndex(item => item.id === schedule.id);
@@ -3296,6 +3324,8 @@ document.addEventListener("keydown", event => {
 let currentTicketId = null;
 let sparePartsInventory = [];
 let selectedSpareParts = [];
+let consumedSpareParts = [];
+let incurredSparePartsCost = 0;
 let sparePartsLocked = false;
 let sparePartsReserved = false;
 let ticketTechnicians = [];
@@ -3650,10 +3680,10 @@ async function loadTicket() {
 
                 <div class="ticket-parts-cost"><span><i data-lucide="receipt-indian-rupee"></i> Repair parts cost</span><strong id="ticketPartsCost">${new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(ticket.parts_cost || 0)}</strong><small id="ticketReservationState">${ticket.parts_reserved ? "Parts reserved for this repair" : ticket.stock_deducted ? "Inventory deducted" : "No parts reserved"}</small></div>
 
-                <label class="ticket-service-cost"><span>Additional repair/service cost</span><small>External service, labour or travel cost not taken from inventory</small><input id="ticketServiceCost" type="number" min="0" step="0.01" value="${Number(ticket.service_cost || 0).toFixed(2)}"></label>
+                <label class="ticket-service-cost"><span>Additional repair/service cost</span><small>Total external service, labour or travel for this ticket, including previous attempts${ticket.incurred_service_cost ? ` (${formatTicketCurrency(ticket.incurred_service_cost)} already incurred)` : ""}.</small><input id="ticketServiceCost" type="number" min="${Number(ticket.incurred_service_cost || 0).toFixed(2)}" step="0.01" value="${Number(ticket.service_cost || 0).toFixed(2)}"></label>
 
                 <div class="ticket-repair-summary ${ticket.replacement_recommended ? "is-warning" : ""}">
-                    <div><span>Total for this repair</span><strong>${formatTicketCurrency(ticket.total_repair_cost)}</strong></div>
+                    <div><span>Total for this ticket</span><strong>${formatTicketCurrency(ticket.total_repair_cost)}</strong></div>
                     <div><span>Cumulative repair cost</span><strong>${formatTicketCurrency(ticket.cumulative_repair_cost)}</strong></div>
                     <div><span>40% replacement threshold</span><strong>${ticket.asset_purchase_value ? formatTicketCurrency(ticket.replacement_threshold) : "Purchase value unavailable"}</strong></div>
                     ${ticket.replacement_recommended ? '<p><i data-lucide="triangle-alert"></i><strong>Replacement Recommended</strong> — cumulative repairs have reached 40% of the original purchase value.</p>' : ""}
@@ -3710,7 +3740,8 @@ async function loadTicket() {
         document.getElementById("ticketStatus").value =
             ticket.status;
 
-        if (["Awaiting Verification", "Completed", "Closed"].includes(ticket.status)) {
+        const repairLocked = ["Awaiting Verification", "Completed", "Closed"].includes(ticket.status);
+        if (repairLocked) {
             ["ticketStatus", "engineerNotes", "workDone", "ticketServiceCost"].forEach(id => {
                 const field = document.getElementById(id);
                 if (field) field.disabled = true;
@@ -3721,7 +3752,7 @@ async function loadTicket() {
         window.currentTicketServiceTeam = ticket.service_team;
 
         await Promise.all([
-            initializeSparePartsPicker(ticket.spare_parts, ticket.stock_deducted, ticket.parts_reserved),
+            initializeSparePartsPicker(ticket, repairLocked),
             initializeTicketAssignment(ticket),
             loadTicketAttachments(),
         ]);
@@ -3838,6 +3869,9 @@ async function updateTicket(start = false, complete = false) {
 
     try {
 
+        const serviceCost = document.getElementById("ticketServiceCost");
+        if (serviceCost && !serviceCost.reportValidity()) return;
+
         const response = await fetch(
 
             `/api/engineer/ticket/${currentTicketId}`,
@@ -3868,9 +3902,9 @@ async function updateTicket(start = false, complete = false) {
 
                     start_work: start,
 
-                    complete_work: complete
+                    complete_work: complete,
 
-                    ,service_cost: Number(document.getElementById("ticketServiceCost")?.value || 0)
+                    service_cost: Number(serviceCost?.value || 0)
 
                 })
 
@@ -3997,15 +4031,17 @@ function formatTicketCurrency(value) {
 // INVENTORY-BACKED SPARE PARTS
 // ==========================================
 
-async function initializeSparePartsPicker(savedParts, stockDeducted, partsReserved = false) {
-    sparePartsLocked = Boolean(stockDeducted);
-    sparePartsReserved = Boolean(partsReserved);
-    selectedSpareParts = Array.isArray(savedParts)
-        ? savedParts.map(part => ({
-            inventory_id: Number(part.inventory_id),
-            quantity: Number(part.quantity),
-        }))
-        : [];
+async function initializeSparePartsPicker(ticket, repairLocked) {
+    sparePartsLocked = repairLocked;
+    sparePartsReserved = Boolean(ticket.parts_reserved);
+    const normalizeParts = parts => (Array.isArray(parts) ? parts : []).map(part => ({
+        inventory_id: Number(part.inventory_id),
+        quantity: Number(part.quantity),
+    }));
+    consumedSpareParts = normalizeParts(ticket.consumed_spare_parts);
+    selectedSpareParts = normalizeParts(ticket.pending_spare_parts);
+    incurredSparePartsCost = Number(ticket.incurred_parts_cost || 0);
+    sparePartsInventory = [];
 
     const container = document.getElementById("sparePartsPicker");
     if (!container) return;
@@ -4028,7 +4064,8 @@ async function initializeSparePartsPicker(savedParts, stockDeducted, partsReserv
         renderSparePartsPicker();
         updateTicketPartsCost();
     } catch (error) {
-        container.innerHTML = `<p class="spare-parts-error">${escapeHTML(error.message)}</p>`;
+        renderSparePartsPicker();
+        container.insertAdjacentHTML("beforeend", `<p class="spare-parts-error">${escapeHTML(error.message)}</p>`);
     }
 }
 
@@ -4036,18 +4073,21 @@ function renderSparePartsPicker() {
     const container = document.getElementById("sparePartsPicker");
     if (!container) return;
 
+    const settledParts = consumedSpareParts.length ? `
+        <p class="spare-parts-locked">Previously used parts (already deducted)</p>
+        ${consumedSpareParts.map(part => {
+            const item = sparePartsInventory.find(entry => Number(entry.id) === part.inventory_id);
+            return `<div class="spare-part-summary">${escapeHTML(item?.item_name || `Item #${part.inventory_id}`)} × ${escapeHTML(part.quantity)}</div>`;
+        }).join("")}
+    ` : "";
+
     if (sparePartsLocked) {
-        container.innerHTML = `
-            <p class="spare-parts-locked">Stock has already been deducted for this completed ticket.</p>
-            ${selectedSpareParts.map(part => {
-                const item = sparePartsInventory.find(entry => entry.id === part.inventory_id);
-                return `<div class="spare-part-summary">${escapeHTML(item?.item_name || `Item #${part.inventory_id}`)} × ${escapeHTML(part.quantity)}</div>`;
-            }).join("") || "<p>No spare parts were used.</p>"}
-        `;
+        container.innerHTML = settledParts || "<p>No spare parts were used.</p>";
         return;
     }
 
     container.innerHTML = `
+        ${settledParts}
         <div class="spare-parts-rows">
             ${selectedSpareParts.map((part, index) => `
                 <div class="spare-part-row">
@@ -4140,7 +4180,9 @@ function getSparePartsPayload() {
             throw new Error(`Insufficient stock for ${item.item_name}.`);
         }
     }
-    return partsToUse.map(part => ({
+    // Preserve historical quantities in the cumulative payload without
+    // treating them as newly requested stock or validating old catalog prices.
+    return [...consumedSpareParts, ...partsToUse].map(part => ({
         inventory_id: Number(part.inventory_id),
         quantity: Math.max(1, Number(part.quantity)),
     }));
@@ -4155,7 +4197,7 @@ function updateTicketPartsCost() {
     const total = selectedSpareParts.reduce((sum, part) => {
         const item = sparePartsInventory.find(entry => Number(entry.id) === Number(part.inventory_id));
         return sum + (Number(item?.purchase_price || 0) * Number(part.quantity || 0));
-    }, 0);
+    }, incurredSparePartsCost);
     const target = document.getElementById("ticketPartsCost");
     if (target) target.textContent = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(total);
     const state = document.getElementById("ticketReservationState");
@@ -4164,9 +4206,11 @@ function updateTicketPartsCost() {
             ? "Inventory deducted"
             : sparePartsReserved
                 ? "Parts reserved for this repair"
-                : total > 0
-                    ? "Save progress to reserve these parts"
-                    : "No parts reserved";
+                : selectedSpareParts.some(part => part.inventory_id)
+                    ? "Save progress to reserve additional parts"
+                    : consumedSpareParts.length
+                        ? "Previous stock already deducted"
+                        : "No parts reserved";
     }
 }
 
@@ -8641,7 +8685,7 @@ function openPurchaseWorkflow(purchaseId) {
     }).join("") : businessTableEmpty(5, "No quotations received", "Add supplier quotations here before choosing a vendor.");
     const orderSummary = order ? `<article><span><i data-lucide="file-check-2"></i></span><div><small>Purchase order</small><strong>${businessEscape(order.order_number)}</strong><em>${businessEscape(order.status)} · ${businessMoney(order.total_amount)}</em></div></article>` : `<article class="is-pending"><span><i data-lucide="file-plus-2"></i></span><div><small>Purchase order</small><strong>Not created</strong><em>Requires approval and a selected quotation</em></div></article>`;
     const receiptSummary = receipts.length ? `<article><span><i data-lucide="package-check"></i></span><div><small>Goods receipt</small><strong>${businessEscape(receipts[0].receipt_number)}</strong><em>${businessEscape(receipts[0].inspection_status)}</em></div></article>` : `<article class="is-pending"><span><i data-lucide="package"></i></span><div><small>Goods receipt</small><strong>Not recorded</strong><em>Record delivery and inspection after the PO</em></div></article>`;
-    const invoiceRows = invoices.length ? invoices.map(item => `<tr><td><strong>${businessEscape(item.invoice_number)}</strong><small>${businessDate(item.invoice_date)} · due ${businessDate(item.due_date)}</small></td><td><strong>${businessMoney(item.total_amount)}</strong><small>Outstanding ${businessMoney(item.outstanding_amount)}</small></td><td><span class="business-status is-${businessStatusClass(item.match_status)}">${businessEscape(item.match_status)}</span></td><td><span class="business-status is-${businessStatusClass(item.status)}">${businessEscape(item.status)}</span></td><td><span class="business-action-stack"><button class="business-row-action" type="button" onclick="openInvoiceReview(${item.id})">Review</button>${Number(item.outstanding_amount || 0) > 0 && ["Approved", "Partially Paid", "Overdue"].includes(item.status) ? `<button class="business-row-action" type="button" onclick="openBusinessForm('payment', ${item.id})">Request payment</button>` : ""}</span></td></tr>`).join("") : businessTableEmpty(5, "No supplier invoice", "Record the invoice after goods have been received and inspected.");
+    const invoiceRows = invoices.length ? invoices.map(item => `<tr><td><strong>${businessEscape(item.invoice_number)}</strong><small>${businessDate(item.invoice_date)} · due ${businessDate(item.due_date)}</small></td><td><strong>${businessMoney(item.total_amount)}</strong><small>Outstanding ${businessMoney(item.outstanding_amount)}</small></td><td><span class="business-status is-${businessStatusClass(item.match_status)}">${businessEscape(item.match_status)}</span></td><td><span class="business-status is-${businessStatusClass(item.status)}">${businessEscape(item.status)}</span></td><td>${businessInvoiceActions(item, isManager)}</td></tr>`).join("") : businessTableEmpty(5, "No supplier invoice", "Record the invoice after goods have been received and inspected.");
 
     modal.innerHTML = `<div class="business-modal-backdrop" onclick="closeBusinessModal(event)"><section class="business-modal business-purchase-workflow" role="dialog" aria-modal="true"><header><span><i data-lucide="shopping-cart"></i></span><div><h2>${businessEscape(purchase.request_number)} purchase workflow</h2><p>${businessEscape(purchase.item_name)} · ${businessEscape(purchase.department)}</p></div><button type="button" onclick="closeBusinessModal()" aria-label="Close"><i data-lucide="x"></i></button></header><div class="business-workflow-stages">${stages.map(([label, complete]) => `<span class="${complete ? "is-complete" : ""}"><i data-lucide="${complete ? "check" : "circle"}"></i>${businessEscape(label)}</span>`).join("")}</div><div class="business-workflow-summary"><article><span><i data-lucide="badge-indian-rupee"></i></span><div><small>Approved purchase value</small><strong>${businessMoney(purchase.total_amount)}</strong><em>${businessEscape(purchase.status)}</em></div></article><article class="${selected ? "" : "is-pending"}"><span><i data-lucide="badge-check"></i></span><div><small>Selected supplier</small><strong>${businessEscape(selected?.vendor_name || "Not selected")}</strong><em>${selected ? `${businessEscape(selected.quote_number)} · selection locked` : "Compare quotations before selecting"}</em></div></article>${orderSummary}${receiptSummary}</div>${selected ? `<div class="business-workflow-lock"><i data-lucide="lock-keyhole"></i><div><strong>Supplier decision locked</strong><p>${businessEscape(selected.quote_number)} from ${businessEscape(selected.vendor_name)} is accepted. Every other quotation remains visible below, but no other quotation can be accepted or changed.</p></div></div>` : ""}<div class="business-workflow-actions">${actions}</div><section class="business-workflow-section"><header><div><h3>Supplier quotations</h3><p>All received quotations remain together for comparison and audit.</p></div><strong>${quotations.length} received</strong></header><div class="business-table-scroll"><table class="business-table"><thead><tr><th>Quotation</th><th>Vendor</th><th>Value and terms</th><th>Decision</th><th>Action</th></tr></thead><tbody>${quotationRows}</tbody></table></div></section><section class="business-workflow-section"><header><div><h3>Invoice and payment</h3><p>${payments.length} payment record${payments.length === 1 ? "" : "s"} linked to this purchase.</p></div></header><div class="business-table-scroll"><table class="business-table"><thead><tr><th>Invoice</th><th>Amount</th><th>Three-way match</th><th>Status</th><th>Action</th></tr></thead><tbody>${invoiceRows}</tbody></table></div></section></section></div>`;
     if (window.lucide) lucide.createIcons();
@@ -8739,6 +8783,7 @@ function renderBusinessSuppliers() {
 
 function businessInvoiceActions(item, isManager) {
     const docs = `<button class="business-row-action" type="button" onclick="openBusinessDocuments('invoice', ${item.id})">Documents</button>`;
+    if (["Rejected", "Disputed"].includes(item.stored_status)) return `<span class="business-action-stack"><button class="business-row-action" type="button" onclick="openBusinessForm('invoiceResubmit', ${item.id})">Correct &amp; resubmit</button>${docs}</span>`;
     if (item.stored_status === "Submitted" && isManager) return `<span class="business-action-stack"><button class="business-row-action" type="button" onclick="openInvoiceReview(${item.id})">Review</button>${docs}</span>`;
     if (["Approved", "Partially Paid"].includes(item.stored_status) && Number(item.outstanding_amount) > 0) return `<span class="business-action-stack"><button class="business-row-action" type="button" onclick="openBusinessForm('payment', ${item.id})">Request payment</button>${docs}</span>`;
     return docs;
@@ -9273,6 +9318,7 @@ function openBusinessForm(kind, recordId = null) {
         contractUpdate: { title: "Edit supplier contract or AMC", icon: "file-pen-line", body: businessContractFields(recordId), submit: "Update contract" },
         taxReconcile: { title: "Reconcile GST and input credit", icon: "badge-indian-rupee", body: businessTaxReconciliationFields(recordId), submit: "Save GST review" },
         invoice: { title: "Record supplier invoice", icon: "receipt-text", body: businessInvoiceFields(recordId), submit: "Submit invoice" },
+        invoiceResubmit: { title: "Correct supplier invoice", icon: "file-pen-line", body: businessInvoiceCorrectionFields(recordId), submit: "Resubmit for approval" },
         payment: { title: "Request partial payment", icon: "hand-coins", body: businessPaymentFields(recordId), submit: "Send for approval" },
         paymentComplete: { title: "Complete approved payment", icon: "badge-check", body: businessPaymentCompletionFields(recordId), submit: "Post payment" },
         transaction: { title: "Record institutional transaction", icon: "receipt-indian-rupee", body: businessTransactionFields(), submit: "Record transaction" },
@@ -9282,7 +9328,7 @@ function openBusinessForm(kind, recordId = null) {
         claimUpdate: { title: "Update claim settlement", icon: "badge-indian-rupee", body: businessClaimUpdateFields(recordId), submit: "Update settlement" },
     };
     const config = forms[kind];
-    if (!config) return;
+    if (!config || !config.body) return;
     modal.innerHTML = `<div class="business-modal-backdrop" onclick="closeBusinessModal(event)"><section class="business-modal" role="dialog" aria-modal="true" aria-labelledby="businessModalTitle"><header><span><i data-lucide="${config.icon}"></i></span><div><h2 id="businessModalTitle">${config.title}</h2><p>Required fields are marked with an asterisk.</p></div><button type="button" onclick="closeBusinessModal()" aria-label="Close"><i data-lucide="x"></i></button></header><form id="businessForm" data-kind="${kind}" data-record-id="${recordId || ""}" onsubmit="submitBusinessForm(event)"><div class="business-form-grid">${config.body}</div><div id="businessFormError" class="business-form-error" hidden></div><footer><button type="button" onclick="closeBusinessModal()">Cancel</button><button class="business-primary" type="submit"><i data-lucide="check"></i> ${config.submit}</button></footer></form></section></div>`;
     if (window.lucide) lucide.createIcons();
     modal.querySelector("input, select, textarea")?.focus();
@@ -9297,6 +9343,40 @@ function businessGoodsReceiptFields(orderId = null) { const orders = (businessDa
 function businessContractFields(id = null) { const item = (businessData?.contracts || []).find(row => row.id === Number(id)) || {}; const vendors = businessData?.vendors || []; const orders = businessData?.purchase_orders || []; return `${businessSelect("Vendor *", "vendor_id", vendors.map(row => [row.id, `${row.vendor_code} · ${row.vendor_name}`]), item.vendor_id || "")}${businessSelect("Linked purchase order", "purchase_order_id", [["", "Not linked"], ...orders.map(row => [row.id, `${row.order_number} · ${row.vendor_name}`])], item.purchase_order_id || "")}${businessField("Contract number *", "contract_number", "text", item.contract_number || "")}${businessField("Contract title *", "title", "text", item.title || "", "Equipment AMC, software support, supply agreement…")}${businessSelect("Contract type *", "contract_type", [["AMC", "AMC"], ["CMC", "CMC"], ["Supply", "Supply"], ["Service", "Service"], ["Lease", "Lease"], ["Other", "Other"]], item.contract_type || "AMC")}${businessField("Owner department *", "owner_department", "text", item.owner_department || "Hospital-wide")}${businessField("Start date *", "start_date", "date", item.start_date || "")}${businessField("End / renewal date *", "end_date", "date", item.end_date || "")}${businessField("Total contract value", "total_value", "number", item.total_value ?? "0", "", "min=\"0\" step=\"0.01\"")}${businessSelect("Billing frequency *", "billing_frequency", [["One-time", "One-time"], ["Monthly", "Monthly"], ["Quarterly", "Quarterly"], ["Half-yearly", "Half-yearly"], ["Annual", "Annual"], ["Milestone", "Milestone"]], item.billing_frequency || "Annual")}${businessField("Next payment date", "next_payment_date", "date", item.next_payment_date || "")}${businessField("Next payment amount", "next_payment_amount", "number", item.next_payment_amount ?? "0", "", "min=\"0\" step=\"0.01\"")}${businessField("Renewal reminder (days) *", "renewal_notice_days", "number", item.renewal_notice_days ?? "60", "", "min=\"0\" max=\"365\"")}${businessField("Response SLA (hours) *", "response_sla_hours", "number", item.response_sla_hours ?? "24", "", "min=\"0\"")}${businessSelect("Status *", "status", [["Draft", "Draft"], ["Active", "Active"], ["Expired", "Expired"], ["Renewed", "Renewed"], ["Terminated", "Terminated"]], item.stored_status || item.status || "Active")}${businessTextarea("Service obligations", "service_obligations", "Preventive visits, uptime, parts, response commitments and exclusions", true, item.service_obligations || "")}${businessTextarea("Payment schedule", "payment_schedule", "Milestones, instalments and due-date terms", true, item.payment_schedule || "")}`; }
 function businessTaxReconciliationFields(invoiceId) { const invoice = (businessData?.invoices || []).find(row => row.id === Number(invoiceId)); const item = (businessData?.tax_reconciliations || []).find(row => row.invoice_id === Number(invoiceId)) || {}; const vendor = (businessData?.vendors || []).find(row => row.id === invoice?.vendor_id); const period = item.return_period || new Date().toISOString().slice(0, 7); return `<div class="business-form-context"><strong>${businessEscape(invoice?.invoice_number || "Invoice")}</strong><span>${businessEscape(invoice?.vendor_name || "")} · GST ${businessMoney(invoice?.tax_amount)}</span></div>${businessField("Return period *", "return_period", "month", period)}${businessField("Supplier GSTIN", "supplier_gstin", "text", item.supplier_gstin || vendor?.tax_identifier || "", "15-character GSTIN", "maxlength=\"15\"")}${businessSelect("GSTR-2B status *", "gstr2b_status", [["Pending", "Pending"], ["Matched", "Matched"], ["Mismatch", "Mismatch"], ["Missing in GSTR-2B", "Missing in GSTR-2B"], ["Ineligible", "Ineligible"]], item.gstr2b_status || "Pending")}${businessField("Taxable amount *", "taxable_amount", "number", item.taxable_amount ?? invoice?.subtotal_amount ?? "0", "", "min=\"0\" step=\"0.01\"")}${businessField("GST on invoice *", "gst_amount", "number", item.gst_amount ?? invoice?.tax_amount ?? "0", "", "min=\"0\" step=\"0.01\"")}${businessField("Eligible input credit *", "eligible_itc_amount", "number", item.eligible_itc_amount ?? invoice?.tax_amount ?? "0", "", "min=\"0\" step=\"0.01\"")}${businessTextarea("Reconciliation notes", "notes", "Mismatch reason, follow-up or ineligibility basis", true, item.notes || "")}`; }
 function businessInvoiceFields(purchaseId = null) { const vendors = businessData?.vendors || []; const purchases = (businessData?.purchases || []).filter(item => ["Approved", "Ordered", "Received"].includes(item.status)); const selectedPurchase = purchases.find(item => item.id === Number(purchaseId)); const quotations = (businessData?.quotations || []).filter(item => item.status === "Selected"); const selectedQuote = quotations.find(item => item.purchase_id === selectedPurchase?.id); const orders = businessData?.purchase_orders || []; const selectedOrder = orders.find(item => item.purchase_id === selectedPurchase?.id); const receipts = businessData?.goods_receipts || []; const selectedReceipt = receipts.find(item => item.purchase_order_id === selectedOrder?.id); return `${businessSelect("Purchase request *", "purchase_id", purchases.map(item => [item.id, `${item.request_number} · ${item.item_name}`]), selectedPurchase?.id || "")}${businessSelect("Vendor *", "vendor_id", vendors.map(item => [item.id, `${item.vendor_code} · ${item.vendor_name}`]), selectedQuote?.vendor_id || selectedOrder?.vendor_id || "")}${businessSelect("Selected quotation", "quotation_id", [["", "Not linked"], ...quotations.map(item => [item.id, `${item.quote_number} · ${item.vendor_name}`])], selectedQuote?.id || "")}${businessSelect("Purchase order", "purchase_order_id", [["", "Not linked"], ...orders.map(item => [item.id, `${item.order_number} · ${item.vendor_name}`])], selectedOrder?.id || "")}${businessSelect("Goods receipt", "goods_receipt_id", [["", "Not linked"], ...receipts.map(item => [item.id, `${item.receipt_number} · ${item.order_number}`])], selectedReceipt?.id || "")}${businessField("Invoice number *", "invoice_number", "text")}${businessField("Invoice date *", "invoice_date", "date", new Date().toISOString().slice(0, 10))}${businessField("Due date *", "due_date", "date")}${businessField("Subtotal (INR) *", "subtotal_amount", "number", selectedOrder?.subtotal_amount || "", "", "min=\"0\" step=\"0.01\"")}${businessField("Tax amount", "tax_amount", "number", selectedOrder?.tax_amount || "0", "", "min=\"0\" step=\"0.01\"")}${businessField("Discount", "discount_amount", "number", selectedOrder?.discount_amount || "0", "", "min=\"0\" step=\"0.01\"")}${businessField("TDS section", "tds_section", "text", "", "Example: 194C or 194J")}${businessField("TDS rate (%)", "tds_rate", "number", "0", "", "min=\"0\" max=\"100\" step=\"0.01\"")}${businessTextarea("Notes", "notes", "Invoice description, delivery reference or exception", true)}`; }
+function businessInvoiceCorrectionFields(invoiceId) {
+    const item = (businessData?.invoices || []).find(row => row.id === Number(invoiceId));
+    if (!item || !["Rejected", "Disputed"].includes(item.stored_status)) return "";
+    const matching = row => row.purchase_id === item.purchase_id && row.vendor_id === item.vendor_id;
+    const quotations = (businessData?.quotations || []).filter(row => matching(row) && row.status === "Selected");
+    const orders = (businessData?.purchase_orders || []).filter(matching);
+    // One PO is allowed per purchase. Link it by default if the old invoice
+    // did not use it, and retain any existing PO/quotation on correction.
+    const orderId = item.purchase_order_id || orders[0]?.id;
+    const order = orders.find(row => row.id === orderId);
+    const receiptOptions = (businessData?.goods_receipts || []).filter(row => row.purchase_order_id === orderId);
+    const quoteId = item.quotation_id || order?.quotation_id || quotations[0]?.id;
+    const quote = quotations.find(row => row.id === quoteId);
+    const input = (name, value) => `<input type="hidden" name="${name}" value="${businessEscape(value ?? "")}">`;
+    const money = 'min="0" step="0.01"';
+    return `
+      <div class="business-form-context is-wide"><strong>${businessEscape(item.vendor_name)} · ${businessEscape(item.request_number)}</strong>
+        <span>${businessEscape(item.stored_status)}${item.approved_by ? ` by ${businessEscape(item.approved_by)}` : ""}. ${businessEscape(item.approval_note || "No review note was supplied.")}</span>
+        <span>Changes go back to a manager for approval. The supplier invoice number and existing documents stay on this record.</span>
+      </div>
+      ${input("purchase_id", item.purchase_id)}${input("vendor_id", item.vendor_id)}${input("purchase_order_id", orderId)}${input("quotation_id", quoteId)}
+      ${businessField("Invoice number *", "invoice_number", "text", item.invoice_number, "", "readonly")}
+      <div class="business-form-context"><strong>${businessEscape(order?.order_number || (orderId ? "Linked purchase order" : "No purchase order linked"))}</strong><span>${businessEscape(quote?.quote_number || (quoteId ? "Linked quotation" : "No quotation linked"))}</span></div>
+      ${businessSelect("Goods receipt", "goods_receipt_id", [["", "Not linked"], ...receiptOptions.map(row => [row.id, `${row.receipt_number} · ${row.inspection_status}`])], item.goods_receipt_id || "")}
+      ${businessField("Invoice date *", "invoice_date", "date", item.invoice_date)}
+      ${businessField("Due date *", "due_date", "date", item.due_date)}
+      ${businessField("Subtotal (INR) *", "subtotal_amount", "number", item.subtotal_amount, "", money)}
+      ${businessField("Tax amount", "tax_amount", "number", item.tax_amount, "", money)}
+      ${businessField("Discount", "discount_amount", "number", item.discount_amount, "", money)}
+      ${businessField("TDS section", "tds_section", "text", item.tds_section, "Example: 194C or 194J")}
+      ${businessField("TDS rate (%)", "tds_rate", "number", item.tds_rate, "", 'min="0" max="100" step="0.01"')}
+      ${businessTextarea("Notes", "notes", "Describe the corrections made", true, item.notes || "")}`;
+}
+
 function businessPaymentFields(invoiceId) { const item = (businessData?.invoices || []).find(row => row.id === Number(invoiceId)); return `<div class="business-form-context"><strong>${businessEscape(item?.invoice_number || "Invoice")}</strong><span>${businessEscape(item?.vendor_name || "")} · Outstanding ${businessMoney(item?.outstanding_amount)}</span></div>${businessField("Payment amount (INR) *", "amount", "number", item?.outstanding_amount || "", "", `min=\"0.01\" max=\"${Number(item?.outstanding_amount || 0)}\" step=\"0.01\"`)}${businessField("Requested payment date *", "requested_payment_date", "date", new Date().toISOString().slice(0, 10))}${businessTextarea("Request note", "request_note", "Reason, instalment description or supporting reference", true)}`; }
 function businessPaymentCompletionFields(paymentId) { const item = (businessData?.payments || []).find(row => row.id === Number(paymentId)); return `<div class="business-form-context"><strong>${businessEscape(item?.reference_number || "Payment")}</strong><span>${businessEscape(item?.vendor_name || "")} · ${businessMoney(item?.amount)}</span></div>${businessField("Paid date *", "paid_date", "date", new Date().toISOString().slice(0, 10))}${businessField("Payment method *", "payment_method", "text", "Bank transfer")}${businessField("Bank / payment reference *", "bank_reference", "text")}`; }
 function businessTransactionFields() { const budgets = businessData?.budgets || []; return `${businessSelect("Budget line", "budget_id", [["", "Not linked"], ...budgets.map(item => [item.id, `${item.fiscal_year} · ${item.department} · ${item.category}`])])}${businessSelect("Transaction type *", "transaction_type", [["Expense", "Expense"], ["Insurance Receipt", "Insurance receipt"], ["Other Income", "Other institutional income"]])}${businessField("Category *", "category", "text")}${businessField("Department *", "department", "text", "Hospital-wide")}${businessField("Counterparty", "counterparty", "text", "", "Vendor, insurer or other party")}${businessTextarea("Description *", "description", "Purpose and supporting reference", true)}${businessField("Amount (INR) *", "amount", "number", "", "", "min=\"0.01\" step=\"0.01\"")}${businessField("Transaction date *", "transaction_date", "date", new Date().toISOString().slice(0, 10))}${businessSelect("Status *", "status", [["Pending", "Pending"], ["Approved", "Approved"], ["Paid", "Paid"], ["Received", "Received"]], "Paid")}${businessField("Payment method", "payment_method", "text")}${businessField("Invoice / bank reference", "invoice_number", "text")}`; }
@@ -9322,11 +9402,11 @@ async function submitBusinessForm(event) {
     if (payload.purchase_order_id === "") payload.purchase_order_id = null;
     if (payload.goods_receipt_id === "") payload.goods_receipt_id = null;
     if (payload.valid_until === "") payload.valid_until = null;
-    if (payload.tax_amount === "") payload.tax_amount = "0";
+    for (const key of ["tax_amount", "discount_amount", "tds_rate"]) { if (payload[key] === "") payload[key] = "0"; }
     if (payload.expected_payment_date === "") payload.expected_payment_date = null;
     if (payload.expected_delivery_date === "") payload.expected_delivery_date = null;
     if (payload.next_payment_date === "") payload.next_payment_date = null;
-    const routes = { budget: ["POST", "/api/business/budgets"], budgetUpdate: ["POST", "/api/business/budgets"], purchase: ["POST", "/api/business/purchases"], vendor: ["POST", "/api/business/vendors"], vendorUpdate: ["PUT", `/api/business/vendors/${recordId}`], quotation: ["POST", `/api/business/purchases/${recordId}/quotations`], quotationUpdate: ["PUT", `/api/business/quotations/${recordId}`], purchaseOrder: ["POST", "/api/business/purchase-orders"], goodsReceipt: ["POST", "/api/business/goods-receipts"], contract: ["POST", "/api/business/contracts"], contractUpdate: ["PUT", `/api/business/contracts/${recordId}`], taxReconcile: ["PUT", `/api/business/invoices/${recordId}/tax-reconciliation`], invoice: ["POST", "/api/business/invoices"], payment: ["POST", `/api/business/invoices/${recordId}/payments`], paymentComplete: ["PATCH", `/api/business/payments/${recordId}/complete`], transaction: ["POST", "/api/business/transactions"], policy: ["POST", "/api/business/policies"], policyUpdate: ["PUT", `/api/business/policies/${recordId}`], claim: ["POST", "/api/business/claims"], claimUpdate: ["PATCH", `/api/business/claims/${recordId}`] };
+    const routes = { budget: ["POST", "/api/business/budgets"], budgetUpdate: ["POST", "/api/business/budgets"], purchase: ["POST", "/api/business/purchases"], vendor: ["POST", "/api/business/vendors"], vendorUpdate: ["PUT", `/api/business/vendors/${recordId}`], quotation: ["POST", `/api/business/purchases/${recordId}/quotations`], quotationUpdate: ["PUT", `/api/business/quotations/${recordId}`], purchaseOrder: ["POST", "/api/business/purchase-orders"], goodsReceipt: ["POST", "/api/business/goods-receipts"], contract: ["POST", "/api/business/contracts"], contractUpdate: ["PUT", `/api/business/contracts/${recordId}`], taxReconcile: ["PUT", `/api/business/invoices/${recordId}/tax-reconciliation`], invoice: ["POST", "/api/business/invoices"], invoiceResubmit: ["PUT", `/api/business/invoices/${recordId}/resubmit`], payment: ["POST", `/api/business/invoices/${recordId}/payments`], paymentComplete: ["PATCH", `/api/business/payments/${recordId}/complete`], transaction: ["POST", "/api/business/transactions"], policy: ["POST", "/api/business/policies"], policyUpdate: ["PUT", `/api/business/policies/${recordId}`], claim: ["POST", "/api/business/claims"], claimUpdate: ["PATCH", `/api/business/claims/${recordId}`] };
     const [method, endpoint] = routes[kind];
     button.disabled = true;
     errorBox.hidden = true;
@@ -9335,7 +9415,8 @@ async function submitBusinessForm(event) {
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(businessErrorMessage(result.detail));
         closeBusinessModal();
-        businessNotify("success", "Saved", "Business Office records and calculations have been updated.");
+        if (kind === "invoiceResubmit") businessNotify("success", "Invoice resubmitted", "The corrected invoice is waiting for manager approval.");
+        else businessNotify("success", "Saved", "Business Office records and calculations have been updated.");
         await loadBusinessPortal();
     } catch (error) {
         errorBox.textContent = error.message;
@@ -12008,6 +12089,10 @@ function renderEngineeringPMSchedules(schedules) {
               <div class="pm-overview-response"><b class="pm-overview-response-badge ${pmOverviewClass(item.department_response)}">${pmOverviewEscape(item.department_response || "Pending")}</b><small>Department response</small>${item.department_response_note ? `<p>“${pmOverviewEscape(item.department_response_note)}”</p>` : ""}</div>
               <div class="pm-overview-actions">
                 ${item.status !== "Completed" ? `<button type="button" onclick="openPMReschedule(${Number(item.id)}, '${pmOverviewEscape(item.scheduled_date)}')"><i data-lucide="calendar-clock"></i> Reschedule</button>` : ""}
+                ${item.status !== "Completed" && item.department_response !== "Denied"
+                    ? `<button type="button" onclick="openPMCompletion(${Number(item.id)}, '${pmOverviewEscape(item.scheduled_date)}')"><i data-lucide="circle-check"></i> Complete</button>`
+                    : ""}
+                ${item.department_response === "Denied" && item.status !== "Completed" ? '<small>Reschedule before completing.</small>' : ""}
                 <a class="pm-overview-calendar-link" href="${pmOverviewGoogleCalendarUrl(item)}" target="_blank" rel="noopener noreferrer" aria-label="Add ${pmOverviewEscape(item.equipment_name || "PM visit")} to Google Calendar"><i data-lucide="calendar-plus"></i> Calendar</a>
               </div>
             </article>
@@ -12108,6 +12193,56 @@ async function submitPMReschedule(scheduleId) {
 window.openPMReschedule = openPMReschedule;
 window.closePMReschedule = closePMReschedule;
 window.submitPMReschedule = submitPMReschedule;
+
+function closePMCompletion() {
+    document.getElementById("pmCompleteOverlay")?.remove();
+}
+
+function openPMCompletion(scheduleId, scheduledDate) {
+    closePMCompletion();
+    const overlay = document.createElement("div");
+    overlay.id = "pmCompleteOverlay";
+    overlay.className = "pm-reschedule-overlay";
+    overlay.innerHTML = `
+      <section class="pm-reschedule-dialog" role="dialog" aria-modal="true" aria-labelledby="pmCompleteTitle">
+        <div><span><i data-lucide="circle-check"></i></span><div><h3 id="pmCompleteTitle">Complete PM visit</h3><p>Confirm only after the work is finished. BioTrack will save the visit and schedule the next one.</p></div></div>
+        <label>Completion notes (optional)<textarea id="pmCompleteRemarks" maxlength="2000" placeholder="What checks or maintenance did you perform?"></textarea></label>
+        <footer><button type="button" class="secondary">Cancel</button><button type="button" class="primary">Confirm completion</button></footer>
+      </section>`;
+    const confirm = overlay.querySelector(".primary");
+    overlay.querySelector(".secondary").onclick = closePMCompletion;
+    confirm.onclick = () => submitPMCompletion(scheduleId, scheduledDate, confirm);
+    overlay.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !confirm.disabled) closePMCompletion();
+    });
+    document.body.appendChild(overlay);
+    overlay.querySelector("#pmCompleteRemarks").focus();
+    if (window.lucide) lucide.createIcons();
+}
+
+async function submitPMCompletion(scheduleId, scheduledDate, button) {
+    if (button.disabled) return;
+    const remarks = document.getElementById("pmCompleteRemarks")?.value.trim() || "";
+    try {
+        button.disabled = true;
+        const response = await fetch(`/api/pm/${scheduleId}/complete`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scheduled_date: scheduledDate, remarks }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || "Unable to complete this PM visit.");
+        closePMCompletion();
+        BioTrackToast.success("PM visit completed", "The visit was recorded and the next date is on the schedule.");
+        await loadEngineeringPMSchedules();
+    } catch (error) {
+        BioTrackToast.error("Completion not saved", error.message);
+    } finally {
+        if (button.isConnected) button.disabled = false;
+    }
+}
+
+window.openPMCompletion = openPMCompletion;
 ;
 /* source: dashboard_v2/views/reportsView.js */
 
@@ -13433,6 +13568,23 @@ function applyReportsChartTheme(){
     Chart.defaults.borderColor = reportsChartGridColor();
 }
 
+function refreshVisibleReportsChartTheme() {
+    if (typeof Chart === "undefined") return;
+    applyReportsChartTheme();
+    const gridColor = reportsChartGridColor();
+    for (const id of ["reportsOverviewChart", "reportsStatusChart", "reportsCategoryChart", "reportsDepartmentChart", "reportsDowntimeChart"]) {
+        const canvas = document.getElementById(id);
+        const chart = canvas && Chart.getChart(canvas);
+        if (!chart) continue;
+        for (const scale of Object.values(chart.options.scales || {})) {
+            if (scale.ticks) scale.ticks.color = Chart.defaults.color;
+            if (scale.grid && scale.grid.display !== false) scale.grid.color = gridColor;
+        }
+        chart.update("none");
+    }
+}
+window.addEventListener("biotrack:themechange", refreshVisibleReportsChartTheme);
+
 function initializeReportsCharts(){
 
     createReportsOverviewChart();
@@ -14634,7 +14786,9 @@ function renderEngineerQRProfile(profile) {
         ${renderQRMaintenanceOverview(maintenance)}
         <section class="qr-profile-section qr-engineer-pm-action">
             <div><span>Preventive maintenance</span><h2>Complete this PM visit</h2><p>Only confirm after the preventive-maintenance work has actually been completed on this equipment.</p></div>
-            <button type="button" onclick="openQRPMConfirmation(${Number(asset.id)})"><i data-lucide="calendar-check-2"></i> Update Preventive Maintenance</button>
+            ${profile.actions?.can_complete_pm
+                ? `<button type="button" onclick="openQRPMConfirmation(${Number(asset.id)})"><i data-lucide="calendar-check-2"></i> Update Preventive Maintenance</button>`
+                : `<p>${maintenance.pm_department_response === "Denied" ? "The department declined this visit. Use the PM page to reschedule it." : "Set a preventive-maintenance frequency before recording a visit."}</p>`}
         </section>
         ${renderQRHistoryTables(maintenance)}`;
 }
@@ -14728,7 +14882,15 @@ async function confirmQRPMCompletion(assetId) {
         button.disabled = true;
         button.textContent = "Updating…";
         errorElement.textContent = "";
-        const response = await fetch(`/api/qr/profile/${assetId}/complete-pm`, { method: "POST" });
+        const maintenance = currentQRProfile.maintenance;
+        const response = await fetch(`/api/qr/profile/${assetId}/complete-pm`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                schedule_id: maintenance.pm_schedule_id ?? null,
+                scheduled_date: maintenance.next_pm_date ?? null,
+            }),
+        });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || "Preventive maintenance could not be updated.");
         dialog.close();
@@ -17630,8 +17792,8 @@ const ROLE_HOME_PAGES = {
 const ROLE_PAGE_ACCESS = {
     admin: new Set(["dashboard", "ticket", "callManagement", "callAssignment", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "centralStore", "storeRequests", "vendors", "businessPortal", "pm", "reports", "users", "qr", "qrAssetProfile", "settings"]),
     engineer: new Set(["engineerDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "reports", "qr", "qrAssetProfile", "settings"]),
-    electrical: new Set(["electricalDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "qr", "qrAssetProfile", "settings"]),
-    it: new Set(["itDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "qr", "qrAssetProfile", "settings"]),
+    electrical: new Set(["electricalDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "qr", "qrAssetProfile", "settings"]),
+    it: new Set(["itDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "qr", "qrAssetProfile", "settings"]),
     user: new Set(["userDashboard", "newRequest", "myRequests", "myAssets", "assetDetails", "departmentPMSchedule", "requestDetails", "qr", "qrAssetProfile", "settings"]),
     wardboy: new Set(["wardBoyDashboard", "settings"]),
     centralstore: new Set(["centralStore", "settings"]),
@@ -17732,6 +17894,11 @@ function navigate(page) {
 
     if (!["assets", "myAssets"].includes(page) && typeof closeAssetRelocationDialog === "function") {
         closeAssetRelocationDialog();
+    }
+
+    if (page !== "pm") {
+        if (typeof closePMCompletion === "function") closePMCompletion();
+        if (typeof closePMReschedule === "function") closePMReschedule();
     }
 
     if (page !== "reports" && typeof cleanupReportsSchedules === "function") {

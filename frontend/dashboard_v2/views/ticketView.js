@@ -5,6 +5,8 @@
 let currentTicketId = null;
 let sparePartsInventory = [];
 let selectedSpareParts = [];
+let consumedSpareParts = [];
+let incurredSparePartsCost = 0;
 let sparePartsLocked = false;
 let sparePartsReserved = false;
 let ticketTechnicians = [];
@@ -359,10 +361,10 @@ async function loadTicket() {
 
                 <div class="ticket-parts-cost"><span><i data-lucide="receipt-indian-rupee"></i> Repair parts cost</span><strong id="ticketPartsCost">${new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(ticket.parts_cost || 0)}</strong><small id="ticketReservationState">${ticket.parts_reserved ? "Parts reserved for this repair" : ticket.stock_deducted ? "Inventory deducted" : "No parts reserved"}</small></div>
 
-                <label class="ticket-service-cost"><span>Additional repair/service cost</span><small>External service, labour or travel cost not taken from inventory</small><input id="ticketServiceCost" type="number" min="0" step="0.01" value="${Number(ticket.service_cost || 0).toFixed(2)}"></label>
+                <label class="ticket-service-cost"><span>Additional repair/service cost</span><small>Total external service, labour or travel for this ticket, including previous attempts${ticket.incurred_service_cost ? ` (${formatTicketCurrency(ticket.incurred_service_cost)} already incurred)` : ""}.</small><input id="ticketServiceCost" type="number" min="${Number(ticket.incurred_service_cost || 0).toFixed(2)}" step="0.01" value="${Number(ticket.service_cost || 0).toFixed(2)}"></label>
 
                 <div class="ticket-repair-summary ${ticket.replacement_recommended ? "is-warning" : ""}">
-                    <div><span>Total for this repair</span><strong>${formatTicketCurrency(ticket.total_repair_cost)}</strong></div>
+                    <div><span>Total for this ticket</span><strong>${formatTicketCurrency(ticket.total_repair_cost)}</strong></div>
                     <div><span>Cumulative repair cost</span><strong>${formatTicketCurrency(ticket.cumulative_repair_cost)}</strong></div>
                     <div><span>40% replacement threshold</span><strong>${ticket.asset_purchase_value ? formatTicketCurrency(ticket.replacement_threshold) : "Purchase value unavailable"}</strong></div>
                     ${ticket.replacement_recommended ? '<p><i data-lucide="triangle-alert"></i><strong>Replacement Recommended</strong> — cumulative repairs have reached 40% of the original purchase value.</p>' : ""}
@@ -419,7 +421,8 @@ async function loadTicket() {
         document.getElementById("ticketStatus").value =
             ticket.status;
 
-        if (["Awaiting Verification", "Completed", "Closed"].includes(ticket.status)) {
+        const repairLocked = ["Awaiting Verification", "Completed", "Closed"].includes(ticket.status);
+        if (repairLocked) {
             ["ticketStatus", "engineerNotes", "workDone", "ticketServiceCost"].forEach(id => {
                 const field = document.getElementById(id);
                 if (field) field.disabled = true;
@@ -430,7 +433,7 @@ async function loadTicket() {
         window.currentTicketServiceTeam = ticket.service_team;
 
         await Promise.all([
-            initializeSparePartsPicker(ticket.spare_parts, ticket.stock_deducted, ticket.parts_reserved),
+            initializeSparePartsPicker(ticket, repairLocked),
             initializeTicketAssignment(ticket),
             loadTicketAttachments(),
         ]);
@@ -547,6 +550,9 @@ async function updateTicket(start = false, complete = false) {
 
     try {
 
+        const serviceCost = document.getElementById("ticketServiceCost");
+        if (serviceCost && !serviceCost.reportValidity()) return;
+
         const response = await fetch(
 
             `/api/engineer/ticket/${currentTicketId}`,
@@ -577,9 +583,9 @@ async function updateTicket(start = false, complete = false) {
 
                     start_work: start,
 
-                    complete_work: complete
+                    complete_work: complete,
 
-                    ,service_cost: Number(document.getElementById("ticketServiceCost")?.value || 0)
+                    service_cost: Number(serviceCost?.value || 0)
 
                 })
 
@@ -706,15 +712,17 @@ function formatTicketCurrency(value) {
 // INVENTORY-BACKED SPARE PARTS
 // ==========================================
 
-async function initializeSparePartsPicker(savedParts, stockDeducted, partsReserved = false) {
-    sparePartsLocked = Boolean(stockDeducted);
-    sparePartsReserved = Boolean(partsReserved);
-    selectedSpareParts = Array.isArray(savedParts)
-        ? savedParts.map(part => ({
-            inventory_id: Number(part.inventory_id),
-            quantity: Number(part.quantity),
-        }))
-        : [];
+async function initializeSparePartsPicker(ticket, repairLocked) {
+    sparePartsLocked = repairLocked;
+    sparePartsReserved = Boolean(ticket.parts_reserved);
+    const normalizeParts = parts => (Array.isArray(parts) ? parts : []).map(part => ({
+        inventory_id: Number(part.inventory_id),
+        quantity: Number(part.quantity),
+    }));
+    consumedSpareParts = normalizeParts(ticket.consumed_spare_parts);
+    selectedSpareParts = normalizeParts(ticket.pending_spare_parts);
+    incurredSparePartsCost = Number(ticket.incurred_parts_cost || 0);
+    sparePartsInventory = [];
 
     const container = document.getElementById("sparePartsPicker");
     if (!container) return;
@@ -737,7 +745,8 @@ async function initializeSparePartsPicker(savedParts, stockDeducted, partsReserv
         renderSparePartsPicker();
         updateTicketPartsCost();
     } catch (error) {
-        container.innerHTML = `<p class="spare-parts-error">${escapeHTML(error.message)}</p>`;
+        renderSparePartsPicker();
+        container.insertAdjacentHTML("beforeend", `<p class="spare-parts-error">${escapeHTML(error.message)}</p>`);
     }
 }
 
@@ -745,18 +754,21 @@ function renderSparePartsPicker() {
     const container = document.getElementById("sparePartsPicker");
     if (!container) return;
 
+    const settledParts = consumedSpareParts.length ? `
+        <p class="spare-parts-locked">Previously used parts (already deducted)</p>
+        ${consumedSpareParts.map(part => {
+            const item = sparePartsInventory.find(entry => Number(entry.id) === part.inventory_id);
+            return `<div class="spare-part-summary">${escapeHTML(item?.item_name || `Item #${part.inventory_id}`)} × ${escapeHTML(part.quantity)}</div>`;
+        }).join("")}
+    ` : "";
+
     if (sparePartsLocked) {
-        container.innerHTML = `
-            <p class="spare-parts-locked">Stock has already been deducted for this completed ticket.</p>
-            ${selectedSpareParts.map(part => {
-                const item = sparePartsInventory.find(entry => entry.id === part.inventory_id);
-                return `<div class="spare-part-summary">${escapeHTML(item?.item_name || `Item #${part.inventory_id}`)} × ${escapeHTML(part.quantity)}</div>`;
-            }).join("") || "<p>No spare parts were used.</p>"}
-        `;
+        container.innerHTML = settledParts || "<p>No spare parts were used.</p>";
         return;
     }
 
     container.innerHTML = `
+        ${settledParts}
         <div class="spare-parts-rows">
             ${selectedSpareParts.map((part, index) => `
                 <div class="spare-part-row">
@@ -849,7 +861,9 @@ function getSparePartsPayload() {
             throw new Error(`Insufficient stock for ${item.item_name}.`);
         }
     }
-    return partsToUse.map(part => ({
+    // Preserve historical quantities in the cumulative payload without
+    // treating them as newly requested stock or validating old catalog prices.
+    return [...consumedSpareParts, ...partsToUse].map(part => ({
         inventory_id: Number(part.inventory_id),
         quantity: Math.max(1, Number(part.quantity)),
     }));
@@ -864,7 +878,7 @@ function updateTicketPartsCost() {
     const total = selectedSpareParts.reduce((sum, part) => {
         const item = sparePartsInventory.find(entry => Number(entry.id) === Number(part.inventory_id));
         return sum + (Number(item?.purchase_price || 0) * Number(part.quantity || 0));
-    }, 0);
+    }, incurredSparePartsCost);
     const target = document.getElementById("ticketPartsCost");
     if (target) target.textContent = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(total);
     const state = document.getElementById("ticketReservationState");
@@ -873,9 +887,11 @@ function updateTicketPartsCost() {
             ? "Inventory deducted"
             : sparePartsReserved
                 ? "Parts reserved for this repair"
-                : total > 0
-                    ? "Save progress to reserve these parts"
-                    : "No parts reserved";
+                : selectedSpareParts.some(part => part.inventory_id)
+                    ? "Save progress to reserve additional parts"
+                    : consumedSpareParts.length
+                        ? "Previous stock already deducted"
+                        : "No parts reserved";
     }
 }
 

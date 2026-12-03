@@ -1169,46 +1169,133 @@ def update_business_contract(contract_id: int, data: BusinessContractInput, requ
     return _contract_row(row, vendor)
 
 
-@router.post("/invoices")
-def create_supplier_invoice(data: InvoiceInput, request: WebRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    purchase = db.get(PurchaseRequest, data.purchase_id)
+def _validated_invoice_fields(db: Session, data: InvoiceInput, current_id: int | None = None):
+    # Serialize value checks for invoices on the same purchase.
+    purchase = db.query(PurchaseRequest).filter(PurchaseRequest.id == data.purchase_id).with_for_update().one_or_none()
     vendor = db.get(BusinessVendor, data.vendor_id)
     if not purchase or purchase.status not in {"Approved", "Ordered", "Received"}:
         raise HTTPException(status_code=409, detail="The invoice must reference an approved, ordered or received purchase.")
     if not vendor:
         raise HTTPException(status_code=404, detail="Vendor not found.")
-    quotation = db.get(SupplierQuotation, data.quotation_id) if data.quotation_id else None
-    if quotation and (quotation.purchase_id != purchase.id or quotation.vendor_id != vendor.id):
+
+    quotation = db.get(SupplierQuotation, data.quotation_id) if data.quotation_id is not None else None
+    if data.quotation_id is not None and (not quotation or quotation.purchase_id != purchase.id or quotation.vendor_id != vendor.id):
         raise HTTPException(status_code=422, detail="The selected quotation does not match this purchase and vendor.")
-    if db.query(SupplierInvoice).filter(SupplierInvoice.vendor_id == vendor.id, SupplierInvoice.invoice_number == data.invoice_number).first():
-        raise HTTPException(status_code=409, detail="That supplier invoice is already recorded for this vendor.")
-    order = db.get(PurchaseOrder, data.purchase_order_id) if data.purchase_order_id else None
-    receipt = db.get(GoodsReceipt, data.goods_receipt_id) if data.goods_receipt_id else None
-    if order and (order.purchase_id != purchase.id or order.vendor_id != vendor.id):
+    order = db.get(PurchaseOrder, data.purchase_order_id) if data.purchase_order_id is not None else None
+    if data.purchase_order_id is not None and (not order or order.purchase_id != purchase.id or order.vendor_id != vendor.id):
         raise HTTPException(status_code=422, detail="The purchase order does not match this purchase and vendor.")
-    if receipt and (not order or receipt.purchase_order_id != order.id):
+    receipt = db.get(GoodsReceipt, data.goods_receipt_id) if data.goods_receipt_id is not None else None
+    if data.goods_receipt_id is not None and (not receipt or not order or receipt.purchase_order_id != order.id):
         raise HTTPException(status_code=422, detail="The goods receipt must belong to the selected purchase order.")
+
     total = _money(data.subtotal_amount + data.tax_amount - data.discount_amount)
     if total < 0:
         raise HTTPException(status_code=422, detail="Invoice total cannot be negative.")
-    existing_total = sum((item.total_amount for item in db.query(SupplierInvoice).filter(SupplierInvoice.purchase_id == purchase.id, SupplierInvoice.status.notin_(["Rejected", "Cancelled"])).all()), Decimal("0"))
+    others = db.query(SupplierInvoice).filter(
+        SupplierInvoice.purchase_id == purchase.id,
+        SupplierInvoice.status.notin_(["Rejected", "Cancelled"]),
+    )
+    if current_id is not None:
+        others = others.filter(SupplierInvoice.id != current_id)
+    existing_total = sum((item.total_amount for item in others.all()), Decimal("0"))
     if _money(existing_total + total) > _money(purchase.total_amount):
         raise HTTPException(status_code=422, detail="Supplier invoices cannot exceed the approved purchase value.")
     taxable_for_tds = max(_money(data.subtotal_amount - data.discount_amount), Decimal("0"))
     tds_amount = _money(taxable_for_tds * data.tds_rate / Decimal("100"))
-    row = SupplierInvoice(
-        **data.model_dump(), total_amount=total, tds_amount=tds_amount,
-        net_payable_amount=_money(total - tds_amount), created_by=current_user.username,
-    )
+    fields = dict(**data.model_dump(), total_amount=total, tds_amount=tds_amount, net_payable_amount=_money(total - tds_amount))
     accepted_total = None
     if order and receipt:
         accepted_total = sum(
             (item.quantity_accepted for item in db.query(GoodsReceipt).filter(GoodsReceipt.purchase_order_id == order.id).all()),
             Decimal("0"),
         )
+    return purchase, vendor, order, receipt, accepted_total, fields
+
+
+@router.post("/invoices")
+def create_supplier_invoice(data: InvoiceInput, request: WebRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    purchase, vendor, order, receipt, accepted_total, fields = _validated_invoice_fields(db, data)
+    existing = db.query(SupplierInvoice).filter(SupplierInvoice.vendor_id == vendor.id, SupplierInvoice.invoice_number == data.invoice_number).first()
+    if existing:
+        detail = "That supplier invoice is already recorded for this vendor."
+        if existing.status in {"Rejected", "Disputed"}:
+            detail += " Open the existing invoice and choose Correct & resubmit."
+        raise HTTPException(status_code=409, detail=detail)
+    row = SupplierInvoice(**fields, created_by=current_user.username)
     _match_invoice(row, order, receipt, accepted_total)
     db.add(row)
-    record_security_event(db, "business.invoice.submitted", "success", request=request, actor_user_id=current_user.id, actor_username=current_user.username, target_type="supplier_invoice", target_id=data.invoice_number, details={"purchase": purchase.request_number, "vendor": vendor.vendor_name, "total": total}, commit=False)
+    record_security_event(db, "business.invoice.submitted", "success", request=request, actor_user_id=current_user.id, actor_username=current_user.username, target_type="supplier_invoice", target_id=data.invoice_number, details={"purchase": purchase.request_number, "vendor": vendor.vendor_name, "total": row.total_amount}, commit=False)
+    db.commit()
+    db.refresh(row)
+    return _invoice_row(row, vendor, purchase)
+
+
+@router.put("/invoices/{invoice_id}/resubmit")
+def resubmit_supplier_invoice(invoice_id: int, data: InvoiceInput, request: WebRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    row = db.query(SupplierInvoice).filter(SupplierInvoice.id == invoice_id).with_for_update().one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail="Supplier invoice not found.")
+    if row.status not in {"Rejected", "Disputed"}:
+        raise HTTPException(status_code=409, detail="Only rejected or disputed invoices can be corrected and resubmitted.")
+    if (data.purchase_id, data.vendor_id, data.invoice_number) != (row.purchase_id, row.vendor_id, row.invoice_number):
+        raise HTTPException(status_code=422, detail="Correction cannot change the original purchase, vendor or supplier invoice number.")
+    if row.purchase_order_id is not None and data.purchase_order_id != row.purchase_order_id:
+        raise HTTPException(status_code=422, detail="Correction cannot remove or change the existing purchase order.")
+    if row.quotation_id is not None and data.quotation_id != row.quotation_id:
+        raise HTTPException(status_code=422, detail="Correction cannot remove or change the existing quotation.")
+    if _money(row.paid_amount) > 0:
+        raise HTTPException(status_code=409, detail="An invoice with payments cannot be resubmitted.")
+
+    purchase, vendor, order, receipt, accepted_total, fields = _validated_invoice_fields(db, data, row.id)
+    prior = {
+        "status": row.status,
+        "reviewed_by": row.approved_by,
+        "reviewed_at": _iso(row.approved_at),
+        "review_note_excerpt": row.approval_note[:200],
+        "invoice_date": _iso(row.invoice_date),
+        "due_date": _iso(row.due_date),
+        "subtotal": row.subtotal_amount,
+        "tax": row.tax_amount,
+        "discount": row.discount_amount,
+        "total": row.total_amount,
+        "tds_rate": row.tds_rate,
+        "tds_section": row.tds_section,
+        "quotation_id": row.quotation_id,
+        "purchase_order_id": row.purchase_order_id,
+        "goods_receipt_id": row.goods_receipt_id,
+        "match_status": row.match_status,
+    }
+    gst = db.query(SupplierTaxReconciliation).filter(SupplierTaxReconciliation.invoice_id == row.id).with_for_update().one_or_none()
+    previous_gst = None
+    if gst:
+        previous_gst = {
+            "period": gst.return_period, "status": gst.gstr2b_status, "eligible_itc": gst.eligible_itc_amount,
+            "taxable_amount": gst.taxable_amount, "gst_amount": gst.gst_amount,
+            "reviewed_by": gst.reconciled_by, "reviewed_at": _iso(gst.reconciled_at),
+        }
+        # A review of the old amount must not carry over to the corrected invoice.
+        gst.gstr2b_status = "Pending"
+        gst.taxable_amount = max(_money(data.subtotal_amount - data.discount_amount), Decimal("0"))
+        gst.gst_amount = _money(data.tax_amount)
+        gst.eligible_itc_amount = Decimal("0")
+        gst.discrepancy_amount = gst.gst_amount
+
+    for key, value in fields.items():
+        setattr(row, key, value)
+    row.status = "Submitted"
+    row.approved_amount = Decimal("0")
+    row.approved_by = None
+    row.approval_note = ""
+    row.approved_at = None
+    _match_invoice(row, order, receipt, accepted_total)
+    record_security_event(
+        db, "business.invoice.resubmitted", "success",
+        request=request, actor_user_id=current_user.id, actor_username=current_user.username,
+        target_type="supplier_invoice", target_id=row.invoice_number,
+        details={"invoice_id": row.id, "purchase": purchase.request_number, "previous": prior,
+                 "previous_gst_review": previous_gst, "total": row.total_amount, "match_status": row.match_status},
+        commit=False,
+    )
     db.commit()
     db.refresh(row)
     return _invoice_row(row, vendor, purchase)
@@ -1216,7 +1303,7 @@ def create_supplier_invoice(data: InvoiceInput, request: WebRequest, db: Session
 
 @router.patch("/invoices/{invoice_id}/decision", dependencies=[Depends(require_roles("Manager"))])
 def decide_supplier_invoice(invoice_id: int, data: InvoiceDecision, request: WebRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    row = db.get(SupplierInvoice, invoice_id)
+    row = db.query(SupplierInvoice).filter(SupplierInvoice.id == invoice_id).with_for_update().one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="Supplier invoice not found.")
     if row.status != "Submitted":
@@ -1240,7 +1327,7 @@ def decide_supplier_invoice(invoice_id: int, data: InvoiceDecision, request: Web
             journal = post_approved_supplier_invoice(db, row, db.get(PurchaseRequest, row.purchase_id), db.get(BusinessVendor, row.vendor_id), current_user.username)
         except AccountingPostingError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-    record_security_event(db, f"business.invoice.{data.decision.casefold()}", "success", request=request, actor_user_id=current_user.id, actor_username=current_user.username, target_type="supplier_invoice", target_id=row.invoice_number, details={"approved_amount": approved, "journal_reference": journal.reference_number if journal else None}, commit=False)
+    record_security_event(db, f"business.invoice.{data.decision.casefold()}", "success", request=request, actor_user_id=current_user.id, actor_username=current_user.username, target_type="supplier_invoice", target_id=row.invoice_number, details={"invoice_id": row.id, "approved_amount": approved, "journal_reference": journal.reference_number if journal else None}, commit=False)
     db.commit()
     return _invoice_row(row, db.get(BusinessVendor, row.vendor_id), db.get(PurchaseRequest, row.purchase_id))
 
