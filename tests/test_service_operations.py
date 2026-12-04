@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from backend.models.inventory import Inventory
 from backend.models.request import Request
 from backend.models.maintenance_event import MaintenanceEvent
+from backend.models.operational_audit import OperationalAudit
 from backend.models.asset import Asset
 from backend.models.user import User
 from backend.models.vendor_contract import VendorContract, VendorServiceHistory
@@ -32,6 +33,7 @@ class ServiceOperationsTests(unittest.TestCase):
         Request.__table__.create(self.engine)
         Asset.__table__.create(self.engine)
         MaintenanceEvent.__table__.create(self.engine)
+        OperationalAudit.__table__.create(self.engine)
         Inventory.__table__.create(self.engine)
         VendorContract.__table__.create(self.engine)
         VendorServiceHistory.__table__.create(self.engine)
@@ -57,7 +59,7 @@ class ServiceOperationsTests(unittest.TestCase):
 
         update_ticket(
             ticket.id,
-            TicketUpdate(status="In Progress", spare_parts=[SparePartUse(inventory_id=item.id, quantity=2)]),
+            TicketUpdate(status="In Progress", spare_parts=[SparePartUse(inventory_id=item.id, quantity=2)], cost_change_reason="Battery issued for repair"),
             self.session,
             self.manager,
         )
@@ -70,7 +72,7 @@ class ServiceOperationsTests(unittest.TestCase):
 
         update_ticket(
             ticket.id,
-            TicketUpdate(status="In Progress", complete_work=True, spare_parts=[SparePartUse(inventory_id=item.id, quantity=2)]),
+            TicketUpdate(status="In Progress", complete_work=True, spare_parts=[SparePartUse(inventory_id=item.id, quantity=2)], cost_change_reason="Battery consumed on completion"),
             self.session,
             self.manager,
         )
@@ -97,7 +99,7 @@ class ServiceOperationsTests(unittest.TestCase):
 
         result = assign_ticket(
             ticket.id,
-            AssignmentUpdate(username=technician.username),
+            AssignmentUpdate(username=technician.username, reason="Matched biomedical technician skill"),
             self.session,
             self.manager,
         )

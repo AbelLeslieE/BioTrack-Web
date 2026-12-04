@@ -61,6 +61,12 @@ class Request(Base):
     accepted_at = Column(DateTime)
     assignment_count = Column(Integer, nullable=False, default=0)
     escalation_count = Column(Integer, nullable=False, default=0)
+    escalation_level = Column(Integer, nullable=False, default=0)
+    escalation_due_at = Column(DateTime)
+    hod_escalated_at = Column(DateTime)
+    hod_acknowledged_at = Column(DateTime)
+    hod_acknowledged_by = Column(String)
+    admin_escalated_at = Column(DateTime)
     handover_count = Column(Integer, nullable=False, default=0)
     last_escalated_at = Column(DateTime)
     last_assigned_username = Column(String)
@@ -110,6 +116,14 @@ class Request(Base):
     verified_at = Column(DateTime)
     reopened_at = Column(DateTime)
     reopen_count = Column(Integer, nullable=False, default=0)
+
+    # Optional department feedback collected only after repair verification.
+    satisfaction_response_time = Column(Integer)
+    satisfaction_repair_quality = Column(Integer)
+    satisfaction_communication = Column(Integer)
+    satisfaction_comment = Column(Text)
+    satisfaction_submitted_at = Column(DateTime)
+    satisfaction_submitted_by = Column(String)
 
     timeline_events = relationship(
         "MaintenanceEvent",

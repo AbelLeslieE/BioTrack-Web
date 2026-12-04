@@ -21,6 +21,8 @@
     animation:inventory-enter .28s ease both;
 }
 
+.inventory-forecast{margin:20px 0;padding:20px;border:1px solid #fed7aa;border-radius:18px;background:#fffaf3}.inventory-forecast header{display:flex;justify-content:space-between;gap:18px;align-items:flex-start}.inventory-forecast header h2{margin:3px 0 5px;color:#172554}.inventory-forecast header p{margin:0;color:#64748b}.inventory-forecast header>strong{padding:7px 11px;border-radius:999px;background:#ffedd5;color:#c2410c}.inventory-forecast>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:10px;margin-top:15px}.inventory-forecast article{display:flex;align-items:center;gap:10px;padding:12px;border-radius:12px;background:#fff;border:1px solid #fed7aa}.inventory-forecast article>span{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;background:#fff7ed;color:#ea580c}.inventory-forecast article div{display:grid;flex:1}.inventory-forecast article small{color:#64748b}.inventory-forecast article em{font-style:normal;font-size:12px;font-weight:800;color:#9a3412}.inventory-forecast-healthy{margin:14px 0 0;color:#047857;font-weight:700}
+
 @keyframes inventory-enter{
     from{opacity:0;transform:translateY(8px)}
     to{opacity:1;transform:translateY(0)}

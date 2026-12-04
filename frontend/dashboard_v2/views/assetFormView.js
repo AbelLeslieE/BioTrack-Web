@@ -8,9 +8,9 @@ const assetFormData = {};
 
 function currentAssetServiceTeam() {
     const role = String(localStorage.getItem("role") || "").toLowerCase();
-    if (role === "electrical") return "Electrical";
-    if (role === "it") return "IT";
-    if (role === "engineer" || role === "bme") return "Biomedical";
+    if (["electrical", "electricalhod"].includes(role)) return "Electrical";
+    if (["it", "ithod"].includes(role)) return "IT";
+    if (["engineer", "bme", "biomedicalhod"].includes(role)) return "Biomedical";
     return assetFormData.service_team || "";
 }
 // ==========================================

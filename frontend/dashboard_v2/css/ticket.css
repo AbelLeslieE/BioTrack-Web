@@ -16,6 +16,8 @@
 
 }
 
+.ticket-audit-card>p{color:#64748b}.ticket-audit-list{display:grid;gap:10px;margin-top:12px}.ticket-audit-list article{display:flex;gap:11px;padding:12px;border:1px solid #e2e8f0;border-radius:12px}.ticket-audit-list article>span{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:#eff6ff;color:#2563eb}.ticket-audit-list article div{display:grid;gap:3px}.ticket-audit-list article strong{text-transform:capitalize}.ticket-audit-list article p{margin:0;color:#475569}.ticket-audit-list article small{color:#64748b}
+
 /* ==========================================================
    HEADER
 ========================================================== */

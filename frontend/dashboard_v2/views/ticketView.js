@@ -300,6 +300,7 @@ async function loadTicket() {
                 <div class="ticket-assignment-panel">
                     <div><span><i data-lucide="user-round-cog"></i></span><div><strong>Assigned technician</strong><small>Assignment moves a new call into the Assigned board column.</small></div></div>
                     <select id="ticketTechnician"><option value="">Loading technicians…</option></select>
+                    <input id="ticketAssignmentReason" type="text" minlength="3" maxlength="500" placeholder="Reason for assigning or changing technician">
                     <button type="button" onclick="saveTicketAssignment()"><i data-lucide="user-check"></i> Assign</button>
                 </div>
 
@@ -362,6 +363,7 @@ async function loadTicket() {
                 <div class="ticket-parts-cost"><span><i data-lucide="receipt-indian-rupee"></i> Repair parts cost</span><strong id="ticketPartsCost">${new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(ticket.parts_cost || 0)}</strong><small id="ticketReservationState">${ticket.parts_reserved ? "Parts reserved for this repair" : ticket.stock_deducted ? "Inventory deducted" : "No parts reserved"}</small></div>
 
                 <label class="ticket-service-cost"><span>Additional repair/service cost</span><small>Total external service, labour or travel for this ticket, including previous attempts${ticket.incurred_service_cost ? ` (${formatTicketCurrency(ticket.incurred_service_cost)} already incurred)` : ""}.</small><input id="ticketServiceCost" type="number" min="${Number(ticket.incurred_service_cost || 0).toFixed(2)}" step="0.01" value="${Number(ticket.service_cost || 0).toFixed(2)}"></label>
+                <label class="ticket-service-cost"><span>Reason for cost or part change</span><small>Required whenever service cost or spare-parts usage is changed.</small><input id="ticketCostChangeReason" type="text" minlength="3" maxlength="500" placeholder="New part used, revised vendor charge, correction…"></label>
 
                 <div class="ticket-repair-summary ${ticket.replacement_recommended ? "is-warning" : ""}">
                     <div><span>Total for this ticket</span><strong>${formatTicketCurrency(ticket.total_repair_cost)}</strong></div>
@@ -386,6 +388,8 @@ async function loadTicket() {
                 <p id="ticketAttachmentProgress" class="ticket-attachment-progress" role="status"></p>
                 <div id="ticketAttachmentList" class="ticket-attachment-list"><p>Loading attachments…</p></div>
             </div>
+
+            <div class="ticket-card full ticket-audit-card"><h2>Audited change history</h2><p>Reasons recorded for assignment, cost and manual override changes.</p><div class="ticket-audit-list">${(ticket.audit_history || []).length ? ticket.audit_history.map(entry => `<article><span><i data-lucide="history"></i></span><div><strong>${escapeHTML(String(entry.action || "Change").replaceAll("_", " "))}</strong><p>${escapeHTML(entry.reason || "")}</p><small>${escapeHTML(entry.actor || "System")} · ${entry.created_at ? new Date(entry.created_at).toLocaleString("en-IN") : ""}</small></div></article>`).join("") : '<p>No manual change reasons have been recorded for this ticket.</p>'}</div></div>
 
             <!-- =========================== -->
 
@@ -466,6 +470,7 @@ async function acceptCurrentTicket() {
         const response = await fetch(`/api/engineer/ticket/${currentTicketId}/accept`, { method: "POST" });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || "Unable to accept the call.");
+        if (result.queued_offline) { BioTrackToast.success("Acceptance saved offline", "It will synchronize automatically when internet returns."); return; }
         BioTrackToast.success("Call accepted", "The requesting department has been notified.");
         await loadTicket();
     } catch (error) {
@@ -506,6 +511,7 @@ async function submitTicketWorkflow(event, kind) {
         const response = await fetch(`/api/engineer/ticket/${currentTicketId}/${kind}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || `Unable to ${kind} this call.`);
+        if (result.queued_offline) { closeTicketWorkflowDialog(); BioTrackToast.success("Delay saved offline", "It will synchronize automatically when internet returns."); return; }
         closeTicketWorkflowDialog();
         BioTrackToast.success(kind === "handover" ? "Handover completed" : "Delay reported", kind === "handover" ? (result.assigned_to_name ? `${result.assigned_to_name} now owns the call.` : "The engineering head has been notified because no replacement has capacity.") : "The requesting department has been notified.");
         await loadTicket();
@@ -552,7 +558,11 @@ async function saveTicketChanges(){
 
                     spare_parts:
 
-                        getSparePartsPayload()
+                        getSparePartsPayload(),
+
+                    service_cost: Number(document.getElementById("ticketServiceCost")?.value || 0),
+
+                    cost_change_reason: document.getElementById("ticketCostChangeReason")?.value.trim() || ""
 
                 })
 
@@ -561,6 +571,11 @@ async function saveTicketChanges(){
         );
 
         const data = await response.json();
+
+        if(data.queued_offline){
+            BioTrackToast.success("Saved offline", "This maintenance update will synchronize automatically when internet returns.");
+            return;
+        }
 
         if(data.success){
 
@@ -643,7 +658,9 @@ async function updateTicket(start = false, complete = false) {
 
                     complete_work: complete,
 
-                    service_cost: Number(serviceCost?.value || 0)
+                    service_cost: Number(serviceCost?.value || 0),
+
+                    cost_change_reason: document.getElementById("ticketCostChangeReason")?.value.trim() || ""
 
                 })
 
@@ -652,6 +669,11 @@ async function updateTicket(start = false, complete = false) {
         );
 
         const data = await response.json();
+
+        if (data.queued_offline) {
+            BioTrackToast.success("Saved offline", "This maintenance update will synchronize automatically when internet returns.");
+            return;
+        }
 
         if (!response.ok) {
 
@@ -971,9 +993,11 @@ async function initializeTicketAssignment(ticket) {
 
 async function saveTicketAssignment() {
     const select = document.getElementById("ticketTechnician");
+    const reason = document.getElementById("ticketAssignmentReason")?.value.trim() || "";
     if (!select) return;
+    if (reason.length < 3) { BioTrackToast.warning("Reason required", "Explain why this technician assignment is being changed."); return; }
     try {
-        const response = await fetch(`/api/engineer/ticket/${currentTicketId}/assignment`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: select.value || null }) });
+        const response = await fetch(`/api/engineer/ticket/${currentTicketId}/assignment`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: select.value || null, reason }) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || "Unable to update assignment.");
         document.getElementById("ticketStatus").value = result.status;

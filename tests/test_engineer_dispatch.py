@@ -6,10 +6,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from backend.models.maintenance_event import MaintenanceEvent
+from backend.models.operational_audit import OperationalAudit
 from backend.models.request import Request
 from backend.models.user import User
 from backend.models.asset import Asset
-from backend.routes.engineer_routes import AvailabilityUpdate, update_engineer_availability
+from backend.routes.engineer_routes import AvailabilityUpdate, HODAcknowledgement, acknowledge_hod_escalation, update_engineer_availability
 from backend.routes.request_routes import MaintenanceRequestCreate, create_request
 from backend.services.engineer_dispatch import (
     assign_available_engineer,
@@ -51,6 +52,7 @@ class EngineerDispatchTests(unittest.TestCase):
         Asset.__table__.create(self.engine)
         Request.__table__.create(self.engine)
         MaintenanceEvent.__table__.create(self.engine)
+        OperationalAudit.__table__.create(self.engine)
         self.session = sessionmaker(bind=self.engine)()
         self.requester = SimpleNamespace(
             username="icu.user",
@@ -170,6 +172,7 @@ class EngineerDispatchTests(unittest.TestCase):
 
         self.assertEqual([item.ticket_number for item, _ in assigned], ["BT-CRITICAL", "BT-LOW"])
         self.assertIsNotNone(critical.assignment_due_at)
+        self.assertIsNotNone(low.assignment_due_at)
 
     def test_least_loaded_engineer_is_preferred_with_configurable_capacity(self):
         loaded = engineer("bio.loaded", dispatch_capacity=3)
@@ -200,9 +203,10 @@ class EngineerDispatchTests(unittest.TestCase):
         self.assertFalse(state["available"])
         self.assertEqual(state["absence_type"], "Training")
 
-    def test_overdue_critical_call_escalates_to_another_engineer(self):
+    def test_overdue_call_escalates_to_hod_then_administrator(self):
         original = engineer("bio.original")
         replacement = engineer("bio.next")
+        hod = engineer("bio.hod", role="BiomedicalHOD")
         critical = Request(
             ticket_number="BT-ESCALATE",
             service_team="Biomedical",
@@ -214,16 +218,39 @@ class EngineerDispatchTests(unittest.TestCase):
             assignment_due_at=datetime.now() - timedelta(minutes=10),
             assignment_count=1,
         )
-        self.session.add_all([original, replacement, critical])
+        self.session.add_all([original, replacement, hod, critical])
         self.session.commit()
 
         result = escalate_overdue_critical_calls(self.session, "Biomedical")
 
-        self.assertEqual(result[0]["replacement"], replacement.name)
-        self.assertEqual(critical.assigned_to_username, replacement.username)
+        self.assertEqual(result[0]["escalated_to"], "HOD")
+        self.assertEqual(critical.assigned_to_username, original.username)
         self.assertEqual(critical.escalation_count, 1)
-        self.assertEqual(critical.assignment_count, 2)
-        self.assertTrue(any(event.event_type == "critical_escalated" for event in critical.timeline_events))
+        self.assertEqual(critical.escalation_level, 1)
+        self.assertTrue(any(event.event_type == "hod_escalated" for event in critical.timeline_events))
+
+        acknowledged = acknowledge_hod_escalation(
+            critical.id,
+            HODAcknowledgement(note="Contacted the assigned engineer and monitoring response"),
+            self.session,
+            hod,
+        )
+        self.assertTrue(acknowledged["success"])
+        self.assertEqual(critical.hod_acknowledged_by, hod.username)
+
+        critical.escalation_due_at = datetime.now() - timedelta(minutes=1)
+        self.session.commit()
+        second = escalate_overdue_critical_calls(self.session, "Biomedical")
+        self.assertEqual(second[0]["escalated_to"], "Administrator")
+        self.assertEqual(critical.escalation_level, 2)
+        self.assertTrue(any(event.event_type == "admin_escalated" for event in critical.timeline_events))
+
+    def test_hod_accounts_are_never_randomly_assigned_as_engineers(self):
+        hod = engineer("bio.hod.only", role="BiomedicalHOD")
+        waiting = Request(ticket_number="BT-HOD-NOT-ENGINEER", service_team="Biomedical", status="Open", priority="High")
+        self.session.add_all([hod, waiting])
+        self.session.commit()
+        self.assertIsNone(assign_available_engineer(self.session, waiting))
 
 
 if __name__ == "__main__":

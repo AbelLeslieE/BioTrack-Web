@@ -14,7 +14,7 @@ function createRouter(role) {
         "renderAssetForm", "renderAssetDetails", "renderInventory", "renderPM",
         "renderReports", "renderAI", "renderUsers", "renderQRScannerModule", "renderQRAssetProfile", "renderSettings",
         "renderWardBoyDashboard", "renderCentralStore", "renderStoreRequests",
-        "renderBusinessPortal",
+        "renderBusinessPortal", "renderHODDashboard",
     ];
     const context = {
         console: { log() {}, warn() {}, error() {} },
@@ -85,6 +85,17 @@ test("Business Office accounts open only the institutional finance portal", () =
     const manager = createRouter("manager");
     manager.navigate("businessPortal");
     assert.deepEqual(manager.renders, ["renderBusinessPortal"]);
+});
+
+test("engineering HOD accounts open their team escalation portal", () => {
+    for (const role of ["biomedicalhod", "electricalhod", "ithod"]) {
+        const hod = createRouter(role);
+        hod.navigate("hodDashboard");
+        assert.deepEqual(hod.renders, ["renderHODDashboard"]);
+
+        hod.navigate("dashboard");
+        assert.deepEqual(hod.renders, ["renderHODDashboard", "renderHODDashboard"]);
+    }
 });
 
 test("unknown roles are returned to login instead of receiving a dashboard", () => {

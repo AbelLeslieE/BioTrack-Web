@@ -22,10 +22,11 @@ test("downtime editor is administrator-only and saves through the dedicated endp
     assert.match(source, /\/api\/requests\/\$\{encodeURIComponent\(ticket\)\}\/downtime/);
 });
 
-test("downtime editor exposes hours, minutes and no-history guidance", () => {
+test("downtime editor exposes hours, minutes and audited-reason guidance", () => {
     assert.match(source, /downtimeHoursInput/);
     assert.match(source, /downtimeMinutesInput/);
-    assert.match(source, /No separate change-history entry is created/);
+    assert.match(source, /downtimeReasonInput/);
+    assert.match(source, /preserved in the audit history/);
 });
 
 test("ticket details use the downtime value itself as the hidden administrator edit trigger", () => {

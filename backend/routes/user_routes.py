@@ -17,7 +17,8 @@ router=APIRouter(
     dependencies=[Depends(require_roles("Manager"))],
 )
 
-ALLOWED_ROLES = {"Manager", "BME", "Electrical", "IT", "User", "WardBoy", "CentralStore", "Business"}
+ALLOWED_ROLES = {"Manager", "BME", "BiomedicalHOD", "Electrical", "ElectricalHOD", "IT", "ITHOD", "User", "WardBoy", "CentralStore", "Business"}
+HOD_DEPARTMENTS = {"BiomedicalHOD": "Biomedical Engineering", "ElectricalHOD": "Electrical Engineering", "ITHOD": "IT Department"}
 
 class UserFields(BaseModel):
     name: str = Field(min_length=1, max_length=120)
@@ -104,7 +105,7 @@ def register(
 
     user=User(
         name=data.name,
-        department=data.department,
+        department=HOD_DEPARTMENTS.get(data.role, data.department),
         email=data.email,
         role=data.role,
         phone=data.phone,
@@ -175,7 +176,7 @@ def update_user(
     security_changed = user.role != data.role or bool(user.is_active) != bool(data.is_active) or bool(data.password)
 
     user.name=data.name
-    user.department=data.department
+    user.department=HOD_DEPARTMENTS.get(data.role, data.department)
     user.role=data.role
     user.email=data.email
     user.phone=data.phone

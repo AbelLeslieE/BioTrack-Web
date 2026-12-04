@@ -35,6 +35,9 @@ MIGRATIONS = (
     "add_business_controls",
     "add_smart_maintenance_workflow",
     "add_engineer_dispatch",
+    "add_reliability_intelligence",
+    "add_asset_gate_passes",
+    "add_hod_hierarchy",
 )
 
 

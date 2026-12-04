@@ -8,7 +8,7 @@ const assetsPagination = { page: 1, pageSize: 25 };
 
 function canManageAssetQR() {
     const role = String(localStorage.getItem("role") || "").toLowerCase();
-    return ["admin", "manager", "engineer", "bme", "electrical", "it"].includes(role);
+    return ["admin", "manager", "engineer", "bme", "biomedicalhod", "electrical", "electricalhod", "it", "ithod"].includes(role);
 }
 
 function isAssetAdministrator() {
@@ -18,17 +18,17 @@ function isAssetAdministrator() {
 
 function assetRoleServiceTeam() {
     const role = String(localStorage.getItem("role") || "").toLowerCase();
-    if (role === "electrical") return "Electrical";
-    if (role === "it") return "IT";
-    if (role === "engineer" || role === "bme") return "Biomedical";
+    if (["electrical", "electricalhod"].includes(role)) return "Electrical";
+    if (["it", "ithod"].includes(role)) return "IT";
+    if (["engineer", "bme", "biomedicalhod"].includes(role)) return "Biomedical";
     return "";
 }
 
 function assetRegistryCopy() {
     const role = String(localStorage.getItem("role") || "").toLowerCase();
-    if (role === "electrical") return { badge: "Electrical Asset Registry", description: "Manage electrical equipment, maintenance ownership, QR records and lifecycle information from one place." };
-    if (role === "it") return { badge: "IT Asset Registry", description: "Manage IT equipment, infrastructure, QR records and lifecycle information from one place." };
-    if (role === "engineer" || role === "bme") return { badge: "Biomedical Asset Registry", description: "Manage biomedical devices, preventive maintenance, QR records and equipment history from one place." };
+    if (["electrical", "electricalhod"].includes(role)) return { badge: "Electrical Asset Registry", description: "Manage electrical equipment, maintenance ownership, QR records and lifecycle information from one place." };
+    if (["it", "ithod"].includes(role)) return { badge: "IT Asset Registry", description: "Manage IT equipment, infrastructure, QR records and lifecycle information from one place." };
+    if (["engineer", "bme", "biomedicalhod"].includes(role)) return { badge: "Biomedical Asset Registry", description: "Manage biomedical devices, preventive maintenance, QR records and equipment history from one place." };
     return { badge: "Hospital Asset Registry", description: "Manage Biomedical, Electrical and IT assets across the hospital with team ownership, lifecycle information, QR records and maintenance history." };
 }
 
@@ -63,6 +63,7 @@ function renderAssets() {
                             ${canManageAssetQR() ? `<button id="assetRelocationRequestsBtn" class="btn-secondary hero-btn">
                                 <i data-lucide="route"></i><span>Relocations</span>
                             </button>` : ""}
+                            ${canManageAssetQR() ? `<button id="assetGatePassBtn" class="btn-secondary hero-btn"><i data-lucide="door-open"></i><span>Gate passes</span></button>` : ""}
                             <button id="importExcelBtn" class="btn-secondary hero-btn">
                                 <i data-lucide="file-up"></i><span>Import</span>
                             </button>
@@ -180,6 +181,7 @@ function renderAssets() {
     initializeAddAsset();
     initializeAssetQR();
     initializeAssetRelocations();
+    document.getElementById("assetGatePassBtn")?.addEventListener("click", () => window.GatePass?.openQueue());
     initializeAssetModeSwitcher();
     initializeAssetFilters();
     initializeAssetBulkActions();

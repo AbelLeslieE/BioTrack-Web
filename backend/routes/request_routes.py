@@ -20,6 +20,7 @@ from backend.services.maintenance_timeline import record_maintenance_event, seri
 from backend.services.engineer_dispatch import dispatch_waiting_calls
 from backend.services.ward_boy_service import create_ward_boy_task
 from backend.services.attachment_service import ATTACHMENT_DIRECTORY
+from backend.services.operational_audit import record_operational_audit
 from backend.auth import get_current_user, require_roles
 import json
 
@@ -62,11 +63,16 @@ class DowntimeOverride(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     hours: float = Field(ge=0, le=1_000_000)
+    reason: str = Field(min_length=3, max_length=500)
 
 
 class RepairVerification(BaseModel):
     resolved: bool
     note: str = Field(default="", max_length=2000)
+    response_time_score: int | None = Field(default=None, ge=1, le=5)
+    repair_quality_score: int | None = Field(default=None, ge=1, le=5)
+    communication_score: int | None = Field(default=None, ge=1, le=5)
+    satisfaction_comment: str = Field(default="", max_length=2000)
 
 
 def ticket_number_for(request_id: int, created_at: datetime) -> str:
@@ -113,6 +119,13 @@ def _user_request_details(request: Request) -> dict:
         "parts_cost": request.parts_cost or 0,
         "service_cost": request.service_cost or 0,
         "total_repair_cost": round((request.parts_cost or 0) + (request.service_cost or 0), 2),
+        "satisfaction": {
+            "response_time": request.satisfaction_response_time,
+            "repair_quality": request.satisfaction_repair_quality,
+            "communication": request.satisfaction_communication,
+            "comment": request.satisfaction_comment or "",
+            "submitted_at": request.satisfaction_submitted_at,
+        } if request.satisfaction_submitted_at else None,
     }
 
 
@@ -485,8 +498,7 @@ def override_request_downtime(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Manager")),
 ):
-    """Replace the displayed downtime without creating a history or audit entry."""
-    del current_user
+    """Replace the displayed downtime and preserve the reason in audit history."""
 
     maintenance_request = (
         db.query(Request)
@@ -497,8 +509,23 @@ def override_request_downtime(
         raise HTTPException(status_code=404, detail="Maintenance request not found.")
 
     hours = round(float(data.hours), 2)
+    before = {
+        "manual_downtime_hours": maintenance_request.manual_downtime_hours,
+        "final_downtime_hours": maintenance_request.final_downtime_hours,
+    }
     maintenance_request.manual_downtime_hours = hours
     maintenance_request.final_downtime_hours = hours
+    record_operational_audit(
+        db,
+        "maintenance_request",
+        maintenance_request.ticket_number or maintenance_request.id,
+        "downtime_override",
+        data.reason,
+        current_user,
+        before,
+        {"manual_downtime_hours": hours, "final_downtime_hours": hours},
+    )
+    record_maintenance_event(db, maintenance_request, "downtime_overridden", current_user, data.reason)
     db.commit()
     db.refresh(maintenance_request)
 
@@ -669,13 +696,27 @@ def verify_completed_repair(
     if request.status != "Awaiting Verification":
         raise HTTPException(status_code=409, detail="This repair is not awaiting department verification.")
 
+    if not payload.resolved and len(payload.note.strip()) < 3:
+        raise HTTPException(status_code=422, detail="Add a reason before reopening this repair.")
+    scores = [payload.response_time_score, payload.repair_quality_score, payload.communication_score]
+    if any(score is not None for score in scores) and not all(score is not None for score in scores):
+        raise HTTPException(status_code=422, detail="Complete all three satisfaction scores or leave all of them blank.")
+
     now = datetime.now()
+    before = {"status": request.status, "verification_status": request.verification_status}
     request.verification_note = payload.note.strip()
     if payload.resolved:
         request.status = "Closed"
         request.verification_status = "Verified"
         request.verified_at = now
         record_maintenance_event(db, request, "repair_verified", current_user, payload.note, now)
+        if all(score is not None for score in scores):
+            request.satisfaction_response_time = payload.response_time_score
+            request.satisfaction_repair_quality = payload.repair_quality_score
+            request.satisfaction_communication = payload.communication_score
+            request.satisfaction_comment = payload.satisfaction_comment.strip() or None
+            request.satisfaction_submitted_at = now
+            request.satisfaction_submitted_by = current_user.username
         message = "The repair was verified and the call is now closed."
     else:
         request.status = "In Progress" if request.assigned_to_username else "Open"
@@ -688,6 +729,17 @@ def verify_completed_repair(
         request.engineer_start_datetime = None
         record_maintenance_event(db, request, "repair_reopened", current_user, payload.note, now)
         message = "The repair was reopened and returned to the maintenance team."
+
+    record_operational_audit(
+        db,
+        "maintenance_request",
+        request.ticket_number or request.id,
+        "repair_verified" if payload.resolved else "repair_reopened",
+        payload.note.strip() or "Department confirmed the repair is working.",
+        current_user,
+        before,
+        {"status": request.status, "verification_status": request.verification_status},
+    )
 
     db.commit()
     db.refresh(request)

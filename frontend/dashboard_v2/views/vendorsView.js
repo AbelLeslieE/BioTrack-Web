@@ -3,7 +3,7 @@ let vendorContracts = [];
 
 function vendorRoleTeam() {
     const role = normalizeDashboardRole(localStorage.getItem("role"));
-    return role === "engineer" ? "Biomedical" : role === "electrical" ? "Electrical" : role === "it" ? "IT" : null;
+    return ["engineer", "biomedicalhod"].includes(role) ? "Biomedical" : ["electrical", "electricalhod"].includes(role) ? "Electrical" : ["it", "ithod"].includes(role) ? "IT" : null;
 }
 
 function vendorIsAdmin() {

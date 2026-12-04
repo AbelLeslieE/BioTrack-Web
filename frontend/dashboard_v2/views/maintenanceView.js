@@ -26,6 +26,10 @@ const MAINTENANCE_PORTALS = {
         tone: "biomedical", icon: "heart-pulse", eyebrow: "Biomedical service desk", scope: "Biomedical Engineering",
         description: "Prioritise, repair and close biomedical equipment calls with a clear view of downtime and urgency.",
     },
+    biomedicalhod: {
+        tone: "biomedical", icon: "shield-check", eyebrow: "Biomedical HOD control", scope: "Biomedical Engineering",
+        description: "Supervise biomedical calls, engineer assignment, escalation and service performance.",
+    },
     engineer: {
         tone: "biomedical", icon: "heart-pulse", eyebrow: "Biomedical service desk", scope: "Biomedical Engineering",
         description: "Prioritise, repair and close biomedical equipment calls with a clear view of downtime and urgency.",
@@ -34,9 +38,17 @@ const MAINTENANCE_PORTALS = {
         tone: "electrical", icon: "plug-zap", eyebrow: "Electrical service desk", scope: "Electrical Engineering",
         description: "Track electrical faults, active repairs and service delays across the hospital.",
     },
+    electricalhod: {
+        tone: "electrical", icon: "shield-check", eyebrow: "Electrical HOD control", scope: "Electrical Engineering",
+        description: "Supervise electrical calls, engineer assignment, escalation and service performance.",
+    },
     it: {
         tone: "it", icon: "server-cog", eyebrow: "IT service desk", scope: "IT Engineering",
         description: "Manage technology incidents, infrastructure repairs and equipment downtime from one queue.",
+    },
+    ithod: {
+        tone: "it", icon: "shield-check", eyebrow: "IT HOD control", scope: "IT Engineering",
+        description: "Supervise IT calls, engineer assignment, escalation and service performance.",
     },
 };
 
@@ -85,6 +97,8 @@ function renderMaintenance() {
                 <div class="dispatch-timing-grid"><article><small>Average assignment</small><strong id="averageAssignmentTime">—</strong></article><article><small>Average acceptance</small><strong id="averageAcceptanceTime">—</strong></article><article><small>Average arrival</small><strong id="averageArrivalTime">—</strong></article><article><small>Average repair</small><strong id="averageRepairTime">—</strong></article></div>
                 <div id="dispatchWorkload" class="dispatch-workload"><p>Loading engineer workload…</p></div>
             </section>
+
+            <section class="dispatch-performance reliability-watch" aria-label="Equipment reliability watch"><header><div><span class="maintenance-section-kicker"><i data-lucide="shield-alert"></i> Reliability intelligence</span><h2>Repeated faults and replacement watch</h2><p>Assets are flagged from repeat calls, downtime, recurring faults and lifetime repair cost.</p></div><span id="reliabilitySummary">Loading insights…</span></header><div id="reliabilityInsights" class="reliability-insights"><p>Analysing maintenance history…</p></div></section>
 
             <section class="maintenance-workspace">
                 <header class="maintenance-workspace-header">
@@ -150,15 +164,17 @@ async function loadMaintenanceData({ silent = false } = {}) {
     refreshButton?.classList.add("is-loading");
     if (refreshButton) refreshButton.disabled = true;
     try {
-        const [response, techniciansResponse, performanceResponse] = await Promise.all([
+        const [response, techniciansResponse, performanceResponse, reliabilityResponse] = await Promise.all([
             fetch("/api/engineer/maintenance", { headers: { Accept: "application/json" } }),
             fetch("/api/engineer/technicians", { headers: { Accept: "application/json" } }),
             fetch("/api/engineer/performance?days=30", { headers: { Accept: "application/json" } }),
+            fetch("/api/engineer/reliability-insights", { headers: { Accept: "application/json" } }),
         ]);
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || "Unable to load maintenance data.");
         maintenanceTechnicians = techniciansResponse.ok ? await techniciansResponse.json() : [];
         if (performanceResponse.ok) renderDispatchPerformance(await performanceResponse.json());
+        if (reliabilityResponse.ok) renderReliabilityInsights(await reliabilityResponse.json());
         maintenanceCalls = Array.isArray(data.calls) ? data.calls : [];
         updateMaintenanceMetrics(data);
         populateMaintenanceFilters(maintenanceCalls);
@@ -172,6 +188,17 @@ async function loadMaintenanceData({ silent = false } = {}) {
         refreshButton?.classList.remove("is-loading");
         if (refreshButton) refreshButton.disabled = false;
     }
+}
+
+function renderReliabilityInsights(data) {
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const replacementCount = items.filter(item => item.replacement_recommended).length;
+    const summary = document.getElementById("reliabilitySummary");
+    const container = document.getElementById("reliabilityInsights");
+    if (summary) summary.textContent = `${items.length} asset${items.length === 1 ? "" : "s"} need review · ${replacementCount} replacement alert${replacementCount === 1 ? "" : "s"}`;
+    if (!container) return;
+    container.innerHTML = items.length ? items.slice(0, 12).map(item => `<article class="${item.replacement_recommended ? "is-critical" : ""}"><span><i data-lucide="${item.replacement_recommended ? "triangle-alert" : "stethoscope"}"></i></span><div><strong>${escapeHTML(item.equipment_name)} <small>${escapeHTML(item.asset_code)}</small></strong><p>${escapeHTML(item.reasons.join(" · "))}</p><em>${escapeHTML(item.department)} · ${Number(item.downtime_hours || 0)}h downtime · ${Number(item.call_count || 0)} calls</em></div><b>${item.replacement_recommended ? "Replacement recommended" : "Technical review"}</b></article>`).join("") : '<p><i data-lucide="circle-check-big"></i> No equipment currently exceeds the reliability review thresholds.</p>';
+    window.lucide?.createIcons();
 }
 
 function dispatchDuration(hours) {
@@ -315,20 +342,40 @@ function maintenanceBoardCard(call) {
     const priority = maintenancePriorityMeta(call.priority);
     return `<article class="maintenance-board-card" data-ticket-id="${Number(call.id)}">
         <button type="button" class="maintenance-board-open" onclick="openTicket(${Number(call.id)})">
-            <span class="maintenance-board-ticket"><b>${escapeHTML(call.ticket || "New call")}</b><em class="is-${priority.tone}">${escapeHTML(call.priority || "Low")}</em></span>
+            <span class="maintenance-board-ticket"><b>${escapeHTML(call.ticket || "New call")}</b><em class="is-${priority.tone}">${escapeHTML(call.priority || "Low")}</em>${Number(call.escalation_level || 0) >= 2 ? '<em class="is-critical">Admin escalated</em>' : Number(call.escalation_level || 0) === 1 ? '<em class="is-high">HOD escalated</em>' : ""}</span>
             <strong>${escapeHTML(call.equipment || "Equipment not specified")}</strong>
             <small><i data-lucide="map-pin"></i>${escapeHTML(call.department || "No department")} · ${escapeHTML(call.location || "No location")}</small>
             <p>${escapeHTML(call.description || call.issue || "No failure description")}</p>
         </button>
-        <label><i data-lucide="user-round-cog"></i><select aria-label="Assign ${escapeHTML(call.ticket || "maintenance call")}" onchange="assignMaintenanceTechnician(${Number(call.id)}, this.value)"><option value="">Unassigned</option>${options}</select></label>
+        <label><i data-lucide="user-round-cog"></i><select aria-label="Assign ${escapeHTML(call.ticket || "maintenance call")}" onfocus="this.dataset.previous=this.value" onchange="requestMaintenanceAssignmentReason(${Number(call.id)}, this)"><option value="">Unassigned</option>${options}</select></label>
     </article>`;
 }
 
-async function assignMaintenanceTechnician(ticketId, username) {
+function requestMaintenanceAssignmentReason(ticketId, select) {
+    document.getElementById("maintenanceAssignmentDialog")?.remove();
+    const modal = document.createElement("div");
+    modal.id = "maintenanceAssignmentDialog";
+    modal.className = "downtime-modal-backdrop";
+    modal.innerHTML = `<section class="downtime-dialog" role="dialog" aria-modal="true"><form><header><span class="downtime-dialog-icon"><i data-lucide="user-round-cog"></i></span><div><small>Audited assignment</small><h2>Explain this assignment</h2><p>The reason is retained in the call history.</p></div></header><div class="downtime-dialog-body"><label><span>Reason</span><textarea minlength="3" maxlength="500" required placeholder="Workload balancing, skill match, shift handover…"></textarea></label><p class="downtime-dialog-error"></p></div><footer><button type="button" class="downtime-cancel-btn">Cancel</button><button type="submit" class="downtime-save-btn">Update assignment</button></footer></form></section>`;
+    const cancel = () => { select.value = select.dataset.previous || ""; modal.remove(); };
+    modal.querySelector(".downtime-cancel-btn").addEventListener("click", cancel);
+    modal.querySelector("form").addEventListener("submit", async event => {
+        event.preventDefault();
+        const reason = modal.querySelector("textarea").value.trim();
+        if (reason.length < 3) return;
+        modal.remove();
+        await assignMaintenanceTechnician(ticketId, select.value, reason);
+    });
+    document.body.appendChild(modal);
+    window.lucide?.createIcons();
+    modal.querySelector("textarea").focus();
+}
+
+async function assignMaintenanceTechnician(ticketId, username, reason) {
     const select = document.querySelector(`[data-ticket-id="${ticketId}"] select`);
     if (select) select.disabled = true;
     try {
-        const response = await fetch(`/api/engineer/ticket/${ticketId}/assignment`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: username || null }) });
+        const response = await fetch(`/api/engineer/ticket/${ticketId}/assignment`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: username || null, reason }) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || "Unable to assign this maintenance call.");
         const call = maintenanceCalls.find(item => Number(item.id) === Number(ticketId));
@@ -463,7 +510,8 @@ function openDowntimeEditor(ticket, currentHours) {
                 <header><span class="downtime-dialog-icon"><i data-lucide="timer-reset"></i></span><div><small>Administrator control</small><h2 id="downtimeDialogTitle">Change downtime</h2><p>${escapeHTML(ticket)}</p></div><button type="button" class="downtime-dialog-close" aria-label="Close downtime editor" onclick="closeDowntimeEditor()"><i data-lucide="x"></i></button></header>
                 <div class="downtime-dialog-body">
                     <div class="downtime-input-grid"><label><span>Hours</span><input id="downtimeHoursInput" type="number" min="0" max="999999" step="1" value="${wholeHours}" required></label><label><span>Minutes</span><input id="downtimeMinutesInput" type="number" min="0" max="59" step="1" value="${minutes}" required></label></div>
-                    <p class="downtime-dialog-note"><i data-lucide="info"></i> This replaces the current downtime value directly. No separate change-history entry is created.</p><p id="downtimeDialogError" class="downtime-dialog-error" role="alert"></p>
+                    <label><span>Reason for manual correction</span><textarea id="downtimeReasonInput" minlength="3" maxlength="500" required placeholder="Explain why the calculated downtime must be changed"></textarea></label>
+                    <p class="downtime-dialog-note"><i data-lucide="info"></i> This correction and its reason are preserved in the audit history.</p><p id="downtimeDialogError" class="downtime-dialog-error" role="alert"></p>
                 </div>
                 <footer><button type="button" class="downtime-cancel-btn" onclick="closeDowntimeEditor()">Cancel</button><button type="submit" class="downtime-save-btn"><i data-lucide="check"></i> Save downtime</button></footer>
             </form>
@@ -487,16 +535,18 @@ async function saveDowntimeOverride(event, ticket) {
     const submit = form.querySelector(".downtime-save-btn");
     const hours = Number(form.querySelector("#downtimeHoursInput")?.value);
     const minutes = Number(form.querySelector("#downtimeMinutesInput")?.value);
+    const reason = form.querySelector("#downtimeReasonInput")?.value.trim() || "";
     if (!Number.isInteger(hours) || hours < 0 || hours > 999999 || !Number.isInteger(minutes) || minutes < 0 || minutes > 59) {
         error.textContent = "Enter whole hours and minutes between 0 and 59.";
         return;
     }
+    if (reason.length < 3) { error.textContent = "Add a short reason for this manual correction."; return; }
     submit.disabled = true;
     error.textContent = "";
     try {
         const response = await fetch(`/api/requests/${encodeURIComponent(ticket)}/downtime`, {
             method: "PATCH", headers: { "Content-Type": "application/json", Accept: "application/json" },
-            body: JSON.stringify({ hours: Number((hours + (minutes / 60)).toFixed(2)) }),
+            body: JSON.stringify({ hours: Number((hours + (minutes / 60)).toFixed(2)), reason }),
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || "Unable to change downtime.");

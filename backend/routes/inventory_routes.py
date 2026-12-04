@@ -22,6 +22,7 @@ from backend.services.inventory_excel_service import import_inventory_excel
 from backend.auth import get_current_user, require_roles
 from backend.models.user import User
 from backend.services.service_team import scope_to_team, team_for_user
+from backend.services.reliability_intelligence import spare_part_forecast
 # ==========================================
 # ROUTER
 # ==========================================
@@ -31,6 +32,27 @@ router = APIRouter(
     tags=["Inventory"],
     dependencies=[Depends(require_roles("Manager", "BME", "Electrical", "IT"))],
 )
+
+
+@router.get("/forecast")
+def get_spare_part_forecast(
+    service_team: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    selected_team = (
+        team_for_user(current_user, service_team)
+        if current_user.role == "Manager" and service_team
+        else None if current_user.role == "Manager"
+        else team_for_user(current_user)
+    )
+    rows = spare_part_forecast(db, selected_team)
+    return {
+        "service_team": selected_team or "All",
+        "horizon_days": 30,
+        "warnings": sum(row["warning"] for row in rows),
+        "items": rows,
+    }
 # ==========================================
 # GET INVENTORY
 # ==========================================

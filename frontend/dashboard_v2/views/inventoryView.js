@@ -11,6 +11,7 @@ const INVENTORY_TEAM_META = {
 };
 
 let inventoryData = [];
+let inventoryForecast = [];
 let filteredInventory = [];
 let currentInventoryId = null;
 let activeInventoryTeam = "all";
@@ -28,9 +29,9 @@ function isInventoryManager() {
 
 function inventoryTeamForRole() {
     const role = inventoryRole();
-    if (role === "electrical") return "Electrical";
-    if (role === "it") return "IT";
-    if (role === "engineer") return "Biomedical";
+    if (["electrical", "electricalhod"].includes(role)) return "Electrical";
+    if (["it", "ithod"].includes(role)) return "IT";
+    if (["engineer", "biomedicalhod"].includes(role)) return "Biomedical";
     return null;
 }
 
@@ -99,6 +100,8 @@ async function renderInventory() {
             </section>
 
             <section id="inventoryTeamSwitcher" class="inventory-team-switcher" aria-label="Engineering inventory departments"></section>
+
+            <section id="inventoryForecast" class="inventory-forecast" aria-label="Spare-part forecast"><p>Calculating expected spare-part demand…</p></section>
 
             <section class="inventory-kpis" aria-label="Inventory summary">
                 <article class="inventory-kpi inventory-kpi-total">
@@ -247,10 +250,13 @@ function selectInventoryTeam(team) {
 async function loadInventory() {
     setInventoryLoading(true);
     try {
-        const response = await fetch(`${INVENTORY_API}/`);
+        const [response, forecastResponse] = await Promise.all([fetch(`${INVENTORY_API}/`), fetch(`${INVENTORY_API}/forecast`)]);
         const result = await response.json().catch(() => []);
         if (!response.ok) throw new Error(result.detail || "Failed to load inventory.");
         inventoryData = Array.isArray(result) ? result : [];
+        const forecastResult = forecastResponse.ok ? await forecastResponse.json() : { items: [] };
+        inventoryForecast = Array.isArray(forecastResult.items) ? forecastResult.items : [];
+        renderInventoryForecast();
         renderInventoryTeamSwitcher();
         refreshInventoryCategoryOptions();
         applyInventoryFilters();
@@ -264,6 +270,14 @@ async function loadInventory() {
     } finally {
         setInventoryLoading(false);
     }
+}
+
+function renderInventoryForecast() {
+    const container = document.getElementById("inventoryForecast");
+    if (!container) return;
+    const warnings = inventoryForecast.filter(item => item.warning).slice(0, 8);
+        container.innerHTML = `<header><div><span class="inventory-section-label">30-day demand forecast</span><h2>Parts likely to run short</h2><p>Calculated from recent repair consumption and current available stock.</p></div><strong>${warnings.length} warning${warnings.length === 1 ? "" : "s"}</strong></header>` + (warnings.length ? `<div>${warnings.map(item => `<article><span><i data-lucide="package-search"></i></span><div><strong>${escapeHTML(item.item_name || item.bpk_number)}</strong><small>${escapeHTML(item.service_team || "Engineering")} · ${Number(item.available_stock || 0)} available</small></div><em>Expected ${Number(item.expected_30_day_use || 0)} · reorder ${Number(item.reorder_quantity || 0)}</em></article>`).join("")}</div>` : '<p class="inventory-forecast-healthy"><i data-lucide="circle-check-big"></i> No predicted shortages in the next 30 days.</p>');
+    window.lucide?.createIcons();
 }
 
 function setInventoryLoading(loading) {

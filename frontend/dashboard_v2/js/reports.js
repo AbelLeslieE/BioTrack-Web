@@ -909,6 +909,9 @@ function initializeReportsExport(){
     registerReportsExport("reportsPdfBtn", "pdf");
     registerReportsExport("reportsExcelBtn", "xlsx");
     registerReportsExport("reportsCsvBtn", "csv");
+    const monthInput=document.getElementById("reportsMonthlyMonth");
+    if(monthInput&&!monthInput.value) monthInput.value=new Date().toISOString().slice(0,7);
+    document.getElementById("reportsMonthlyEngineeringBtn")?.addEventListener("click",downloadMonthlyEngineeringReport);
 
     const scheduleButton=document.getElementById(
 
@@ -930,6 +933,22 @@ function initializeReportsExport(){
 
     void loadAndArmReportSchedules();
 
+}
+
+async function downloadMonthlyEngineeringReport(){
+    const button=document.getElementById("reportsMonthlyEngineeringBtn");
+    const month=document.getElementById("reportsMonthlyMonth")?.value||new Date().toISOString().slice(0,7);
+    const original=button?.innerHTML;
+    try{
+        if(button){button.disabled=true;button.innerHTML='<span class="reports-loader"></span> Generating monthly report…';}
+        const response=await fetch(`/api/reports/monthly-engineering.pdf?month=${encodeURIComponent(month)}`);
+        if(!response.ok){const result=await response.json().catch(()=>({}));throw new Error(result.detail||"Unable to generate the monthly engineering report.");}
+        const blob=await response.blob();
+        const url=URL.createObjectURL(blob);
+        const anchor=document.createElement("a");anchor.href=url;anchor.download=`BioTrack-monthly-engineering-${month}.pdf`;document.body.appendChild(anchor);anchor.click();anchor.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+        showReportsToast("Monthly engineering report ready",`The ${month} report was downloaded.`,"success");
+    }catch(error){showReportsToast("Monthly report failed",error.message,"error");}
+    finally{if(button){button.disabled=false;button.innerHTML=original;}}
 }
 
 function currentReportsFilters(){

@@ -259,6 +259,12 @@ CREATE TABLE IF NOT EXISTS requests (
     accepted_at TIMESTAMP,
     assignment_count INTEGER NOT NULL DEFAULT 0,
     escalation_count INTEGER NOT NULL DEFAULT 0,
+      escalation_level INTEGER NOT NULL DEFAULT 0,
+      escalation_due_at TIMESTAMP,
+      hod_escalated_at TIMESTAMP,
+      hod_acknowledged_at TIMESTAMP,
+      hod_acknowledged_by TEXT,
+      admin_escalated_at TIMESTAMP,
     handover_count INTEGER NOT NULL DEFAULT 0,
     last_escalated_at TIMESTAMP,
     last_assigned_username TEXT,
@@ -282,7 +288,13 @@ CREATE TABLE IF NOT EXISTS requests (
     verification_note TEXT,
     verified_at TIMESTAMP,
     reopened_at TIMESTAMP,
-    reopen_count INTEGER NOT NULL DEFAULT 0
+    reopen_count INTEGER NOT NULL DEFAULT 0,
+    satisfaction_response_time INTEGER,
+    satisfaction_repair_quality INTEGER,
+    satisfaction_communication INTEGER,
+    satisfaction_comment TEXT,
+    satisfaction_submitted_at TIMESTAMP,
+    satisfaction_submitted_by TEXT
 );
 
 CREATE TABLE IF NOT EXISTS maintenance_events (
@@ -296,6 +308,51 @@ CREATE TABLE IF NOT EXISTS maintenance_events (
     note TEXT,
     FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS operational_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    before_data TEXT,
+    after_data TEXT,
+    actor_username TEXT,
+    actor_name TEXT,
+    actor_role TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS asset_gate_passes (
+    id SERIAL PRIMARY KEY,
+    pass_number VARCHAR UNIQUE NOT NULL,
+    asset_id INTEGER NOT NULL REFERENCES assets(id),
+    pass_type VARCHAR NOT NULL DEFAULT 'Returnable',
+    purpose TEXT NOT NULL,
+    destination VARCHAR NOT NULL,
+    recipient_name VARCHAR,
+    carrier_name VARCHAR,
+    vehicle_number VARCHAR,
+    expected_exit_at TIMESTAMP,
+    expected_return_at TIMESTAMP,
+    actual_exit_at TIMESTAMP,
+    actual_return_at TIMESTAMP,
+    return_condition TEXT,
+    status VARCHAR NOT NULL DEFAULT 'Pending Approval',
+    previous_asset_status VARCHAR,
+    requested_by VARCHAR NOT NULL,
+    requested_by_name VARCHAR,
+    approved_by VARCHAR,
+    approved_by_name VARCHAR,
+    approval_note TEXT,
+    gate_exit_by VARCHAR,
+    gate_return_by VARCHAR,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    approved_at TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_asset_gate_passes_asset_id ON asset_gate_passes(asset_id);
+CREATE INDEX IF NOT EXISTS ix_asset_gate_passes_status ON asset_gate_passes(status);
 
 CREATE TABLE IF NOT EXISTS request_attachments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

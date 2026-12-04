@@ -7,6 +7,8 @@
     width:100%;
 }
 
+.reliability-insights{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}.reliability-insights article{display:flex;gap:12px;align-items:flex-start;padding:14px;border:1px solid #dbe5f1;border-radius:14px;background:#fff}.reliability-insights article>span{display:grid;place-items:center;min-width:38px;height:38px;border-radius:11px;background:#eff6ff;color:#2563eb}.reliability-insights article.is-critical{border-color:#fecaca;background:#fff8f8}.reliability-insights article.is-critical>span{background:#fee2e2;color:#dc2626}.reliability-insights article div{display:grid;gap:4px;flex:1}.reliability-insights article strong small{color:#64748b}.reliability-insights article p{margin:0;color:#475569;font-size:13px}.reliability-insights article em{font-style:normal;color:#64748b;font-size:12px}.reliability-insights article>b{color:#b45309;font-size:12px;text-align:right}
+
 .maintenance-command-hero{
     position:relative;
     isolation:isolate;

@@ -379,3 +379,5 @@ body.dark-theme .repair-verification-card textarea{border-color:var(--dark-borde
     }
 
 }
+
+.repair-satisfaction{margin:18px 0;padding:16px;border:1px solid #dbe5f1;border-radius:14px}.repair-satisfaction legend{padding:0 8px;font-weight:800;color:#17345f}.repair-satisfaction>p{margin:0 0 12px;color:#64748b}.repair-satisfaction>div{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.repair-satisfaction label{display:grid;gap:6px;font-weight:700;color:#334155}.repair-satisfaction select,.repair-satisfaction input{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:9px;background:#fff}.repair-satisfaction>input{margin-top:12px}@media(max-width:700px){.repair-satisfaction>div{grid-template-columns:1fr}}

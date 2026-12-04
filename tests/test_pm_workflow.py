@@ -13,6 +13,7 @@ from backend.database import get_db
 from backend.models.asset import Asset
 from backend.models.pm_history import PMHistory
 from backend.models.pm_schedule import PMSchedule
+from backend.models.operational_audit import OperationalAudit
 from backend.routes.pm_routes import department_user_router, router
 
 from test_http_integration import asgi_request
@@ -25,7 +26,7 @@ class PMWorkflowTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        for model in (Asset, PMSchedule, PMHistory):
+        for model in (Asset, PMSchedule, PMHistory, OperationalAudit):
             model.__table__.create(self.engine)
 
         self.Session = sessionmaker(bind=self.engine)

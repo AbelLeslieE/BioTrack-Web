@@ -227,6 +227,9 @@ const itMenu = `
     <span>Settings</span>
 </a>
 `;
+
+const hodIdentity = role === "electricalhod" ? { team: "Electrical", icon: "plug-zap" } : role === "ithod" ? { team: "IT", icon: "server-cog" } : { team: "Biomedical", icon: "heart-pulse" };
+const hodMenu = `<a href="#" class="nav-item active" data-page="hodDashboard"><i data-lucide="shield-check"></i><span>${hodIdentity.team} HOD Portal</span></a><a href="#" class="nav-item" data-page="callManagement"><i data-lucide="radio-tower"></i><span>Team Call Management</span></a><a href="#" class="nav-item" data-page="assets"><i data-lucide="monitor-smartphone"></i><span>Team Assets</span></a><a href="#" class="nav-item" data-page="pm"><i data-lucide="calendar-clock"></i><span>Preventive Maintenance</span></a><a href="#" class="nav-item" data-page="inventory"><i data-lucide="boxes"></i><span>Inventory & Parts</span></a><a href="#" class="nav-item" data-page="storeRequests"><i data-lucide="package-plus"></i><span>Spare Requests</span></a><a href="#" class="nav-item" data-page="vendors"><i data-lucide="handshake"></i><span>Vendors & Contracts</span></a>${role === "biomedicalhod" ? '<a href="#" class="nav-item" data-page="reports"><i data-lucide="bar-chart-3"></i><span>Reports</span></a>' : ""}<a href="#" class="nav-item" data-page="qr"><i data-lucide="scan-line"></i><span>QR Scanner</span></a><a href="#" class="nav-item" data-page="settings"><i data-lucide="settings"></i><span>Settings</span></a>`;
 // ==========================================
 // USER MENU
 // ==========================================
@@ -339,6 +342,13 @@ document.addEventListener("DOMContentLoaded", () => {
         case "it":
 
             sidebar.innerHTML = itMenu;
+            break;
+
+        case "biomedicalhod":
+        case "electricalhod":
+        case "ithod":
+
+            sidebar.innerHTML = hodMenu;
             break;
 
         case "wardboy":

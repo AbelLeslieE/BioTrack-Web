@@ -148,6 +148,117 @@
     };
 })(window);
 ;
+/* source: js/offline_sync.js */
+(function () {
+    "use strict";
+
+    const DB_NAME = "biotrack-offline";
+    const STORE_NAME = "engineer-actions";
+    const DB_VERSION = 1;
+    let syncing = false;
+
+    function openDatabase() {
+        return new Promise((resolve, reject) => {
+            const request = indexedDB.open(DB_NAME, DB_VERSION);
+            request.onupgradeneeded = () => {
+                const database = request.result;
+                if (!database.objectStoreNames.contains(STORE_NAME)) database.createObjectStore(STORE_NAME, { keyPath: "id", autoIncrement: true });
+            };
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    async function withStore(mode, callback) {
+        const database = await openDatabase();
+        return new Promise((resolve, reject) => {
+            const transaction = database.transaction(STORE_NAME, mode);
+            const request = callback(transaction.objectStore(STORE_NAME));
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+            transaction.oncomplete = () => database.close();
+        });
+    }
+
+    function isQueueable(url, options) {
+        const parsed = new URL(url, window.location.origin);
+        const method = String(options.method || "GET").toUpperCase();
+        if (parsed.origin !== window.location.origin) return false;
+        if (method === "PUT" && /^\/api\/engineer\/ticket\/\d+$/.test(parsed.pathname)) return true;
+        return method === "POST" && /^\/api\/engineer\/ticket\/\d+\/(accept|delay)$/.test(parsed.pathname);
+    }
+
+    async function queueAction(url, options) {
+        const headers = {};
+        new Headers(options.headers || {}).forEach((value, key) => { headers[key] = value; });
+        await withStore("readwrite", store => store.add({
+            url: new URL(url, window.location.origin).pathname,
+            method: String(options.method || "GET").toUpperCase(),
+            headers,
+            body: typeof options.body === "string" ? options.body : null,
+            queued_at: new Date().toISOString(),
+        }));
+        const registration = await navigator.serviceWorker?.ready.catch(() => null);
+        if (registration?.sync) await registration.sync.register("biotrack-engineer-sync").catch(() => {});
+        updateOfflineBanner();
+    }
+
+    async function queuedActions() { return withStore("readonly", store => store.getAll()); }
+    async function removeAction(id) { return withStore("readwrite", store => store.delete(id)); }
+
+    async function syncNow() {
+        if (syncing || !navigator.onLine) return;
+        syncing = true;
+        try {
+            for (const action of await queuedActions()) {
+                const response = await originalFetch(action.url, { method: action.method, headers: action.headers, body: action.body, credentials: "same-origin" });
+                if (response.ok || response.status < 500 && ![401, 403].includes(response.status)) await removeAction(action.id);
+                else break;
+            }
+        } catch (_) {
+            // The action remains queued for the next connectivity event.
+        } finally {
+            syncing = false;
+            updateOfflineBanner();
+        }
+    }
+
+    async function updateOfflineBanner() {
+        let count = 0;
+        try { count = (await queuedActions()).length; } catch (_) {}
+        let banner = document.getElementById("biotrackOfflineBanner");
+        if (!banner) {
+            banner = document.createElement("div");
+            banner.id = "biotrackOfflineBanner";
+            banner.className = "biotrack-offline-banner";
+            banner.setAttribute("role", "status");
+            document.body.appendChild(banner);
+        }
+        banner.hidden = navigator.onLine && count === 0;
+        banner.textContent = navigator.onLine
+            ? `${count} offline update${count === 1 ? "" : "s"} waiting to synchronize.`
+            : `Offline mode: ${count ? `${count} update${count === 1 ? "" : "s"} safely queued.` : "engineer updates will be saved on this device."}`;
+    }
+
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async function (url, options = {}) {
+        if (!isQueueable(url, options)) return originalFetch(url, options);
+        try { return await originalFetch(url, options); }
+        catch (_) {
+            await queueAction(url, options);
+            return new Response(JSON.stringify({ success: true, queued_offline: true, message: "Saved offline and will synchronize when the connection returns." }), { status: 202, headers: { "Content-Type": "application/json" } });
+        }
+    };
+
+    window.addEventListener("online", syncNow);
+    window.addEventListener("offline", updateOfflineBanner);
+    window.addEventListener("DOMContentLoaded", () => { updateOfflineBanner(); syncNow(); });
+    navigator.serviceWorker?.addEventListener("message", event => {
+        if (event.data?.type === "BIOTRACK_OFFLINE_SYNC_COMPLETE") updateOfflineBanner();
+    });
+    window.BioTrackOffline = { syncNow, queuedActions };
+}());
+;
 /* source: dashboard_v2/js/security.js */
 // Shared output-encoding helpers for HTML assembled by dashboard views.
 (function registerSecurityHelpers(global) {
@@ -453,6 +564,134 @@
     global.AssetRelocation = { close, loadMine, openRequest, openQueue };
     global.closeAssetRelocationDialog = close;
 })(window);
+;
+/* source: dashboard_v2/js/gatePass.js */
+(function () {
+    "use strict";
+
+    let gatePasses = [];
+
+    function formatDate(value) { return value ? new Date(value).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "—"; }
+    function canApprove() { return ["admin", "manager"].includes(String(localStorage.getItem("role") || "").toLowerCase()); }
+
+    async function openQueue(assetId = null) {
+        if (typeof assetsCache !== "undefined" && !assetsCache.length) {
+            try {
+                const assetResponse = await fetch("/api/assets/?limit=500", { cache: "no-store" });
+                const assetResult = await assetResponse.json().catch(() => []);
+                if (assetResponse.ok && Array.isArray(assetResult)) assetsCache = assetResult;
+            } catch (_) {}
+        }
+        document.getElementById("gatePassOverlay")?.remove();
+        const overlay = document.createElement("div");
+        overlay.id = "gatePassOverlay";
+        overlay.className = "asset-management-overlay gate-pass-overlay";
+        overlay.innerHTML = `<section class="asset-management-dialog gate-pass-dialog" role="dialog" aria-modal="true" aria-labelledby="gatePassTitle"><header><span><i data-lucide="door-open"></i></span><div><h2 id="gatePassTitle">External asset gate passes</h2><p>Authorize, print and track equipment leaving and returning to the hospital.</p></div><button type="button" class="asset-management-close" aria-label="Close"><i data-lucide="x"></i></button></header><div class="gate-pass-toolbar"><button id="createGatePassButton" type="button"><i data-lucide="plus"></i>Create gate pass</button><span>Only approved passes permit an asset to leave.</span></div><div id="gatePassCreatePanel" hidden></div><div id="gatePassList" class="gate-pass-list"><p>Loading gate passes…</p></div></section>`;
+        document.body.appendChild(overlay);
+        document.body.classList.add("asset-management-dialog-open");
+        overlay.querySelector(".asset-management-close").addEventListener("click", closeQueue);
+        overlay.querySelector("#createGatePassButton").addEventListener("click", () => renderCreateForm(assetId));
+        window.lucide?.createIcons();
+        if (assetId) renderCreateForm(assetId);
+        await loadPasses();
+    }
+
+    function closeQueue() {
+        document.getElementById("gatePassOverlay")?.remove();
+        document.getElementById("gatePassActionOverlay")?.remove();
+        document.body.classList.remove("asset-management-dialog-open");
+    }
+
+    function renderCreateForm(assetId) {
+        const panel = document.getElementById("gatePassCreatePanel");
+        if (!panel) return;
+        panel.hidden = false;
+        const availableAssets = typeof assetsCache !== "undefined" ? assetsCache : [];
+        panel.innerHTML = `<form id="gatePassCreateForm" class="gate-pass-form"><div class="gate-pass-form-grid"><label><span>Hospital asset *</span><select name="asset_id" required><option value="">Select an asset</option>${availableAssets.map(asset => `<option value="${Number(asset.id)}" ${Number(asset.id) === Number(assetId) ? "selected" : ""}>${escapeHTML(asset.asset_code)} — ${escapeHTML(asset.equipment_name)}</option>`).join("")}</select></label><label><span>Pass type *</span><select name="pass_type"><option>Returnable</option><option>Non-returnable</option></select></label><label class="gate-pass-wide"><span>Purpose *</span><textarea name="purpose" minlength="3" maxlength="2000" required placeholder="External repair, calibration, demonstration, disposal…"></textarea></label><label><span>Destination *</span><input name="destination" minlength="2" maxlength="300" required placeholder="Vendor / service centre and address"></label><label><span>Recipient / contact</span><input name="recipient_name" maxlength="200" placeholder="Person receiving the asset"></label><label><span>Carrier</span><input name="carrier_name" maxlength="200" placeholder="Employee, courier or vendor"></label><label><span>Vehicle number</span><input name="vehicle_number" maxlength="100" placeholder="KL-00-AA-0000"></label><label><span>Planned exit</span><input name="expected_exit_at" type="datetime-local"></label><label id="gatePassReturnLabel"><span>Expected return *</span><input name="expected_return_at" type="datetime-local"></label></div><p id="gatePassCreateError" class="gate-pass-error"></p><footer><button type="button" class="asset-dialog-secondary" id="cancelGatePassCreate">Cancel</button><button type="submit" class="asset-dialog-primary"><i data-lucide="send"></i>Submit for approval</button></footer></form>`;
+        const form = panel.querySelector("form");
+        const type = form.elements.pass_type;
+        const syncReturn = () => { const returnInput = form.elements.expected_return_at; const needed = type.value === "Returnable"; returnInput.required = needed; document.getElementById("gatePassReturnLabel").hidden = !needed; };
+        type.addEventListener("change", syncReturn); syncReturn();
+        form.addEventListener("submit", createPass);
+        panel.querySelector("#cancelGatePassCreate").addEventListener("click", () => { panel.hidden = true; panel.innerHTML = ""; });
+        window.lucide?.createIcons();
+    }
+
+    async function createPass(event) {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        const payload = Object.fromEntries(data.entries());
+        payload.asset_id = Number(payload.asset_id);
+        ["expected_exit_at", "expected_return_at"].forEach(key => { if (!payload[key]) payload[key] = null; });
+        const button = form.querySelector('[type="submit"]');
+        try {
+            button.disabled = true;
+            const response = await fetch("/api/gate-passes/", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(result.detail || "Unable to create gate pass.");
+            document.getElementById("gatePassCreatePanel").hidden = true;
+            BioTrackToast.success("Gate pass submitted", `${result.gate_pass.pass_number} is waiting for approval.`);
+            await loadPasses();
+        } catch (error) { document.getElementById("gatePassCreateError").textContent = error.message; }
+        finally { button.disabled = false; }
+    }
+
+    async function loadPasses() {
+        const list = document.getElementById("gatePassList");
+        try {
+            const response = await fetch("/api/gate-passes/");
+            const result = await response.json().catch(() => []);
+            if (!response.ok) throw new Error(result.detail || "Unable to load gate passes.");
+            gatePasses = result;
+            list.innerHTML = gatePasses.length ? gatePasses.map(renderPass).join("") : '<div class="gate-pass-empty"><i data-lucide="door-closed"></i><strong>No gate passes yet</strong><p>Create a pass when registered equipment must leave the hospital.</p></div>';
+            window.lucide?.createIcons();
+        } catch (error) { list.innerHTML = `<p class="gate-pass-error">${escapeHTML(error.message)}</p>`; }
+    }
+
+    function renderPass(item) {
+        const actions = [];
+        if (item.status === "Pending Approval" && canApprove()) actions.push(`<button onclick="GatePass.action(${item.id},'approve')"><i data-lucide="shield-check"></i>Approve</button><button class="is-danger" onclick="GatePass.action(${item.id},'reject')"><i data-lucide="x-circle"></i>Reject</button>`);
+        if (item.status === "Approved") actions.push(`<a href="/api/gate-passes/${item.id}/print.pdf" download><i data-lucide="printer"></i>Print pass</a><button onclick="GatePass.action(${item.id},'exit')"><i data-lucide="log-out"></i>Record exit</button>`);
+        if (["Exited", "Returned"].includes(item.status)) actions.push(`<a href="/api/gate-passes/${item.id}/print.pdf" download><i data-lucide="printer"></i>Print pass</a>`);
+        if (item.status === "Exited" && item.pass_type === "Returnable") actions.push(`<button onclick="GatePass.action(${item.id},'return')"><i data-lucide="log-in"></i>Receive return</button>`);
+        return `<article class="gate-pass-card"><header><div><strong>${escapeHTML(item.pass_number)}</strong><span class="is-${item.status.toLowerCase().replaceAll(" ", "-")}">${escapeHTML(item.status)}</span></div><small>${escapeHTML(item.pass_type)} · ${formatDate(item.created_at)}</small></header><div class="gate-pass-asset"><span><i data-lucide="package-open"></i></span><div><strong>${escapeHTML(item.equipment_name)}</strong><small>${escapeHTML(item.asset_code)} · ${escapeHTML(item.department || "No department")}</small></div></div><dl><div><dt>Destination</dt><dd>${escapeHTML(item.destination)}</dd></div><div><dt>Purpose</dt><dd>${escapeHTML(item.purpose)}</dd></div><div><dt>Expected return</dt><dd>${formatDate(item.expected_return_at)}</dd></div><div><dt>Requested by</dt><dd>${escapeHTML(item.requested_by)}</dd></div></dl><footer>${actions.join("") || '<span>No action required</span>'}</footer></article>`;
+    }
+
+    function action(id, kind) {
+        const item = gatePasses.find(pass => Number(pass.id) === Number(id));
+        if (!item) return;
+        document.getElementById("gatePassActionOverlay")?.remove();
+        const overlay = document.createElement("div");
+        overlay.id = "gatePassActionOverlay";
+        overlay.className = "asset-management-overlay gate-pass-action-overlay";
+        const labels = { approve: "Approve gate pass", reject: "Reject gate pass", exit: "Record asset exit", return: "Receive returned asset" };
+        overlay.innerHTML = `<section class="asset-management-dialog gate-pass-action-dialog" role="dialog" aria-modal="true"><header><span><i data-lucide="clipboard-check"></i></span><div><h2>${labels[kind]}</h2><p>${escapeHTML(item.pass_number)} · ${escapeHTML(item.equipment_name)}</p></div></header><form><label><span>${kind === "return" ? "Return note / condition" : "Reason / verification note"} *</span><textarea name="note" minlength="3" maxlength="1000" required></textarea></label>${kind === "return" ? '<label><span>Equipment condition on return *</span><input name="return_condition" minlength="3" maxlength="1000" required placeholder="Good, damaged, accessories received…"></label>' : ""}<p class="gate-pass-error"></p><footer><button type="button" class="asset-dialog-secondary">Cancel</button><button type="submit" class="asset-dialog-primary">Confirm</button></footer></form></section>`;
+        document.body.appendChild(overlay);
+        overlay.querySelector(".asset-dialog-secondary").addEventListener("click", () => overlay.remove());
+        overlay.querySelector("form").addEventListener("submit", event => submitAction(event, item, kind, overlay));
+        window.lucide?.createIcons(); overlay.querySelector("textarea").focus();
+    }
+
+    async function submitAction(event, item, kind, overlay) {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        let path = kind;
+        let payload = { note: data.get("note"), return_condition: data.get("return_condition") || "" };
+        if (["approve", "reject"].includes(kind)) { path = "decision"; payload = { approved: kind === "approve", note: data.get("note") }; }
+        const button = form.querySelector('[type="submit"]');
+        try {
+            button.disabled = true;
+            const response = await fetch(`/api/gate-passes/${item.id}/${path}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(result.detail || "Gate pass action failed.");
+            overlay.remove(); BioTrackToast.success("Gate pass updated", `${item.pass_number} is now ${result.status}.`); await loadPasses();
+        } catch (error) { form.querySelector(".gate-pass-error").textContent = error.message; button.disabled = false; }
+    }
+
+    window.GatePass = { openQueue, action };
+}());
 ;
 /* source: dashboard_v2/js/api.js */
 // ==========================================
@@ -1048,6 +1287,9 @@ const itMenu = `
     <span>Settings</span>
 </a>
 `;
+
+const hodIdentity = role === "electricalhod" ? { team: "Electrical", icon: "plug-zap" } : role === "ithod" ? { team: "IT", icon: "server-cog" } : { team: "Biomedical", icon: "heart-pulse" };
+const hodMenu = `<a href="#" class="nav-item active" data-page="hodDashboard"><i data-lucide="shield-check"></i><span>${hodIdentity.team} HOD Portal</span></a><a href="#" class="nav-item" data-page="callManagement"><i data-lucide="radio-tower"></i><span>Team Call Management</span></a><a href="#" class="nav-item" data-page="assets"><i data-lucide="monitor-smartphone"></i><span>Team Assets</span></a><a href="#" class="nav-item" data-page="pm"><i data-lucide="calendar-clock"></i><span>Preventive Maintenance</span></a><a href="#" class="nav-item" data-page="inventory"><i data-lucide="boxes"></i><span>Inventory & Parts</span></a><a href="#" class="nav-item" data-page="storeRequests"><i data-lucide="package-plus"></i><span>Spare Requests</span></a><a href="#" class="nav-item" data-page="vendors"><i data-lucide="handshake"></i><span>Vendors & Contracts</span></a>${role === "biomedicalhod" ? '<a href="#" class="nav-item" data-page="reports"><i data-lucide="bar-chart-3"></i><span>Reports</span></a>' : ""}<a href="#" class="nav-item" data-page="qr"><i data-lucide="scan-line"></i><span>QR Scanner</span></a><a href="#" class="nav-item" data-page="settings"><i data-lucide="settings"></i><span>Settings</span></a>`;
 // ==========================================
 // USER MENU
 // ==========================================
@@ -1160,6 +1402,13 @@ document.addEventListener("DOMContentLoaded", () => {
         case "it":
 
             sidebar.innerHTML = itMenu;
+            break;
+
+        case "biomedicalhod":
+        case "electricalhod":
+        case "ithod":
+
+            sidebar.innerHTML = hodMenu;
             break;
 
         case "wardboy":
@@ -1644,7 +1893,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     const homePage = () => {
         const role = (localStorage.getItem("role") || "").toLowerCase();
-        return ({ manager: "dashboard", admin: "dashboard", bme: "engineerDashboard", engineer: "engineerDashboard", electrical: "electricalDashboard", it: "itDashboard", user: "userDashboard" })[role] || "dashboard";
+        return ({ manager: "dashboard", admin: "dashboard", bme: "engineerDashboard", engineer: "engineerDashboard", electrical: "electricalDashboard", it: "itDashboard", biomedicalhod: "hodDashboard", electricalhod: "hodDashboard", ithod: "hodDashboard", user: "userDashboard" })[role] || "dashboard";
     };
 
     accountMenu.classList.add("is-account-menu");
@@ -2069,6 +2318,85 @@ function engineerDashboardView() {
 
 }
 window.engineerDashboardView = engineerDashboardView;
+;
+/* source: dashboard_v2/views/hodDashboardView.js */
+let hodDashboardRefreshTimer = null;
+
+function hodPortalIdentity() {
+    const role = String(localStorage.getItem("role") || "").toLowerCase();
+    if (role === "electricalhod") return { team: "Electrical", icon: "plug-zap", tone: "electrical" };
+    if (role === "ithod") return { team: "IT", icon: "server-cog", tone: "it" };
+    return { team: "Biomedical", icon: "heart-pulse", tone: "biomedical" };
+}
+
+function renderHODDashboard() {
+    const identity = hodPortalIdentity();
+    if (hodDashboardRefreshTimer) clearInterval(hodDashboardRefreshTimer);
+    pageContent.innerHTML = `<section class="hod-dashboard is-${identity.tone}"><header class="hod-hero"><div><span class="hod-eyebrow"><i data-lucide="shield-check"></i>${identity.team} engineering leadership</span><h1>${identity.team} HOD Portal</h1><p>Supervise your engineering team, respond to overdue maintenance calls and prevent unresolved work from escalating to the administrator.</p></div><button id="hodRefreshButton" type="button"><i data-lucide="refresh-cw"></i>Refresh</button></header><section class="hod-kpis"><article><span><i data-lucide="activity"></i></span><div><small>Active calls</small><strong id="hodActiveCalls">0</strong></div></article><article><span><i data-lucide="user-x"></i></span><div><small>Unassigned</small><strong id="hodUnassignedCalls">0</strong></div></article><article><span><i data-lucide="siren"></i></span><div><small>Critical calls</small><strong id="hodCriticalCalls">0</strong></div></article><article class="is-warning"><span><i data-lucide="shield-alert"></i></span><div><small>HOD action</small><strong id="hodEscalations">0</strong></div></article><article class="is-critical"><span><i data-lucide="arrow-up-circle"></i></span><div><small>At administrator</small><strong id="hodAdminEscalations">0</strong></div></article></section><section class="hod-grid"><div class="hod-panel"><header><div><span>Escalation queue</span><h2>Calls requiring leadership action</h2></div><button type="button" onclick="navigate('callManagement')">Open all calls <i data-lucide="arrow-right"></i></button></header><div id="hodEscalationList" class="hod-escalation-list"><p>Loading escalated calls…</p></div></div><aside class="hod-panel"><header><div><span>Team capacity</span><h2>${identity.team} engineers</h2></div></header><div id="hodEngineerList" class="hod-engineer-list"><p>Loading team availability…</p></div></aside></section></section>`;
+    document.getElementById("hodRefreshButton")?.addEventListener("click", loadHODDashboard);
+    window.lucide?.createIcons();
+    loadHODDashboard();
+    hodDashboardRefreshTimer = setInterval(() => { if (document.getElementById("hodEscalationList")) loadHODDashboard(true); else clearInterval(hodDashboardRefreshTimer); }, 30000);
+}
+
+async function loadHODDashboard(silent = false) {
+    const button = document.getElementById("hodRefreshButton");
+    if (button) button.disabled = true;
+    try {
+        const response = await fetch("/api/engineer/hod-dashboard", { cache: "no-store" });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || "Unable to load the HOD portal.");
+        const values = { hodActiveCalls: data.active_calls, hodUnassignedCalls: data.unassigned_calls, hodCriticalCalls: data.critical_calls, hodEscalations: data.hod_escalations, hodAdminEscalations: data.admin_escalations };
+        Object.entries(values).forEach(([id, value]) => { const element = document.getElementById(id); if (element) element.textContent = Number(value || 0); });
+        renderHODEscalations(data.escalated_calls || []);
+        renderHODEngineers(data.engineers || []);
+    } catch (error) {
+        if (!silent) BioTrackToast.error("HOD portal unavailable", error.message);
+        const list = document.getElementById("hodEscalationList");
+        if (list) list.innerHTML = `<p class="hod-empty">${escapeHTML(error.message)}</p>`;
+    } finally { if (button) button.disabled = false; }
+}
+
+function renderHODEscalations(calls) {
+    const container = document.getElementById("hodEscalationList");
+    if (!container) return;
+    container.innerHTML = calls.length ? calls.map(call => `<article class="${Number(call.escalation_level) >= 2 ? "is-admin" : "is-hod"}"><div class="hod-call-icon"><i data-lucide="${Number(call.escalation_level) >= 2 ? "arrow-up-circle" : "shield-alert"}"></i></div><div class="hod-call-copy"><header><strong>${escapeHTML(call.ticket || "Maintenance call")}</strong><span>${Number(call.escalation_level) >= 2 ? "Administrator escalated" : "HOD action required"}</span></header><h3>${escapeHTML(call.equipment || "Equipment")}</h3><p>${escapeHTML(call.department || "No department")} · ${escapeHTML(call.location || "No location")} · Assigned to ${escapeHTML(call.assigned_to_name || "Unassigned")}</p><small>${escapeHTML(call.priority || "Normal")} priority · ${escapeHTML(call.status || "Open")}${call.hod_acknowledged_at ? ` · acknowledged by ${escapeHTML(call.hod_acknowledged_by || "HOD")}` : ""}</small></div><div class="hod-call-actions">${Number(call.escalation_level) === 1 ? `<button type="button" onclick="openHODAcknowledge(${Number(call.id)}, '${escapeHTML(call.ticket || "call")}')"><i data-lucide="check-check"></i>Acknowledge</button>` : ""}<button type="button" onclick="openTicket(${Number(call.id)})"><i data-lucide="user-round-cog"></i>Review & assign</button></div></article>`).join("") : '<div class="hod-empty"><i data-lucide="circle-check-big"></i><strong>No leadership escalations</strong><p>All maintenance calls are currently within their response windows.</p></div>';
+    window.lucide?.createIcons();
+}
+
+function renderHODEngineers(engineers) {
+    const container = document.getElementById("hodEngineerList");
+    if (!container) return;
+    container.innerHTML = engineers.length ? engineers.map(engineer => { const active = Number(engineer.active_calls || 0), capacity = Math.max(1, Number(engineer.capacity || 1)); return `<article><span class="is-${String(engineer.status || "available").toLowerCase().replaceAll(" ", "-")}"><i data-lucide="user-round"></i></span><div><strong>${escapeHTML(engineer.name)}</strong><small>${escapeHTML(engineer.status)} · ${active}/${capacity} active calls</small><i><b style="width:${Math.min(100, active / capacity * 100)}%"></b></i></div></article>`; }).join("") : '<p class="hod-empty">No active engineers are configured for this team.</p>';
+    window.lucide?.createIcons();
+}
+
+function openHODAcknowledge(ticketId, ticketNumber) {
+    document.getElementById("hodAcknowledgeDialog")?.remove();
+    const modal = document.createElement("div");
+    modal.id = "hodAcknowledgeDialog";
+    modal.className = "hod-modal-backdrop";
+    modal.innerHTML = `<section class="hod-modal" role="dialog" aria-modal="true"><header><span><i data-lucide="shield-check"></i></span><div><h2>Acknowledge escalation</h2><p>${escapeHTML(ticketNumber)} will remain under HOD supervision until an engineer accepts it.</p></div></header><form><label><span>Action note *</span><textarea minlength="3" maxlength="500" required placeholder="Engineer contacted, reassignment planned, vendor support arranged…"></textarea></label><p class="hod-modal-error"></p><footer><button type="button" class="is-secondary">Cancel</button><button type="submit">Acknowledge</button></footer></form></section>`;
+    document.body.appendChild(modal);
+    modal.querySelector(".is-secondary").addEventListener("click", () => modal.remove());
+    modal.querySelector("form").addEventListener("submit", event => submitHODAcknowledge(event, ticketId, modal));
+    window.lucide?.createIcons(); modal.querySelector("textarea").focus();
+}
+
+async function submitHODAcknowledge(event, ticketId, modal) {
+    event.preventDefault();
+    const form = event.currentTarget, button = form.querySelector('[type="submit"]'), note = form.querySelector("textarea").value.trim();
+    try {
+        button.disabled = true;
+        const response = await fetch(`/api/engineer/ticket/${ticketId}/hod-acknowledge`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ note }) });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || "Unable to acknowledge this escalation.");
+        modal.remove(); BioTrackToast.success("Escalation acknowledged", "The action and response window were recorded."); await loadHODDashboard();
+    } catch (error) { form.querySelector(".hod-modal-error").textContent = error.message; button.disabled = false; }
+}
+
+window.renderHODDashboard = renderHODDashboard;
+window.openHODAcknowledge = openHODAcknowledge;
 ;
 /* source: dashboard_v2/views/wardBoyDashboardView.js */
 let wardBoyTasks = [];
@@ -2846,6 +3174,10 @@ const MAINTENANCE_PORTALS = {
         tone: "biomedical", icon: "heart-pulse", eyebrow: "Biomedical service desk", scope: "Biomedical Engineering",
         description: "Prioritise, repair and close biomedical equipment calls with a clear view of downtime and urgency.",
     },
+    biomedicalhod: {
+        tone: "biomedical", icon: "shield-check", eyebrow: "Biomedical HOD control", scope: "Biomedical Engineering",
+        description: "Supervise biomedical calls, engineer assignment, escalation and service performance.",
+    },
     engineer: {
         tone: "biomedical", icon: "heart-pulse", eyebrow: "Biomedical service desk", scope: "Biomedical Engineering",
         description: "Prioritise, repair and close biomedical equipment calls with a clear view of downtime and urgency.",
@@ -2854,9 +3186,17 @@ const MAINTENANCE_PORTALS = {
         tone: "electrical", icon: "plug-zap", eyebrow: "Electrical service desk", scope: "Electrical Engineering",
         description: "Track electrical faults, active repairs and service delays across the hospital.",
     },
+    electricalhod: {
+        tone: "electrical", icon: "shield-check", eyebrow: "Electrical HOD control", scope: "Electrical Engineering",
+        description: "Supervise electrical calls, engineer assignment, escalation and service performance.",
+    },
     it: {
         tone: "it", icon: "server-cog", eyebrow: "IT service desk", scope: "IT Engineering",
         description: "Manage technology incidents, infrastructure repairs and equipment downtime from one queue.",
+    },
+    ithod: {
+        tone: "it", icon: "shield-check", eyebrow: "IT HOD control", scope: "IT Engineering",
+        description: "Supervise IT calls, engineer assignment, escalation and service performance.",
     },
 };
 
@@ -2905,6 +3245,8 @@ function renderMaintenance() {
                 <div class="dispatch-timing-grid"><article><small>Average assignment</small><strong id="averageAssignmentTime">—</strong></article><article><small>Average acceptance</small><strong id="averageAcceptanceTime">—</strong></article><article><small>Average arrival</small><strong id="averageArrivalTime">—</strong></article><article><small>Average repair</small><strong id="averageRepairTime">—</strong></article></div>
                 <div id="dispatchWorkload" class="dispatch-workload"><p>Loading engineer workload…</p></div>
             </section>
+
+            <section class="dispatch-performance reliability-watch" aria-label="Equipment reliability watch"><header><div><span class="maintenance-section-kicker"><i data-lucide="shield-alert"></i> Reliability intelligence</span><h2>Repeated faults and replacement watch</h2><p>Assets are flagged from repeat calls, downtime, recurring faults and lifetime repair cost.</p></div><span id="reliabilitySummary">Loading insights…</span></header><div id="reliabilityInsights" class="reliability-insights"><p>Analysing maintenance history…</p></div></section>
 
             <section class="maintenance-workspace">
                 <header class="maintenance-workspace-header">
@@ -2970,15 +3312,17 @@ async function loadMaintenanceData({ silent = false } = {}) {
     refreshButton?.classList.add("is-loading");
     if (refreshButton) refreshButton.disabled = true;
     try {
-        const [response, techniciansResponse, performanceResponse] = await Promise.all([
+        const [response, techniciansResponse, performanceResponse, reliabilityResponse] = await Promise.all([
             fetch("/api/engineer/maintenance", { headers: { Accept: "application/json" } }),
             fetch("/api/engineer/technicians", { headers: { Accept: "application/json" } }),
             fetch("/api/engineer/performance?days=30", { headers: { Accept: "application/json" } }),
+            fetch("/api/engineer/reliability-insights", { headers: { Accept: "application/json" } }),
         ]);
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || "Unable to load maintenance data.");
         maintenanceTechnicians = techniciansResponse.ok ? await techniciansResponse.json() : [];
         if (performanceResponse.ok) renderDispatchPerformance(await performanceResponse.json());
+        if (reliabilityResponse.ok) renderReliabilityInsights(await reliabilityResponse.json());
         maintenanceCalls = Array.isArray(data.calls) ? data.calls : [];
         updateMaintenanceMetrics(data);
         populateMaintenanceFilters(maintenanceCalls);
@@ -2992,6 +3336,17 @@ async function loadMaintenanceData({ silent = false } = {}) {
         refreshButton?.classList.remove("is-loading");
         if (refreshButton) refreshButton.disabled = false;
     }
+}
+
+function renderReliabilityInsights(data) {
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const replacementCount = items.filter(item => item.replacement_recommended).length;
+    const summary = document.getElementById("reliabilitySummary");
+    const container = document.getElementById("reliabilityInsights");
+    if (summary) summary.textContent = `${items.length} asset${items.length === 1 ? "" : "s"} need review · ${replacementCount} replacement alert${replacementCount === 1 ? "" : "s"}`;
+    if (!container) return;
+    container.innerHTML = items.length ? items.slice(0, 12).map(item => `<article class="${item.replacement_recommended ? "is-critical" : ""}"><span><i data-lucide="${item.replacement_recommended ? "triangle-alert" : "stethoscope"}"></i></span><div><strong>${escapeHTML(item.equipment_name)} <small>${escapeHTML(item.asset_code)}</small></strong><p>${escapeHTML(item.reasons.join(" · "))}</p><em>${escapeHTML(item.department)} · ${Number(item.downtime_hours || 0)}h downtime · ${Number(item.call_count || 0)} calls</em></div><b>${item.replacement_recommended ? "Replacement recommended" : "Technical review"}</b></article>`).join("") : '<p><i data-lucide="circle-check-big"></i> No equipment currently exceeds the reliability review thresholds.</p>';
+    window.lucide?.createIcons();
 }
 
 function dispatchDuration(hours) {
@@ -3135,20 +3490,40 @@ function maintenanceBoardCard(call) {
     const priority = maintenancePriorityMeta(call.priority);
     return `<article class="maintenance-board-card" data-ticket-id="${Number(call.id)}">
         <button type="button" class="maintenance-board-open" onclick="openTicket(${Number(call.id)})">
-            <span class="maintenance-board-ticket"><b>${escapeHTML(call.ticket || "New call")}</b><em class="is-${priority.tone}">${escapeHTML(call.priority || "Low")}</em></span>
+            <span class="maintenance-board-ticket"><b>${escapeHTML(call.ticket || "New call")}</b><em class="is-${priority.tone}">${escapeHTML(call.priority || "Low")}</em>${Number(call.escalation_level || 0) >= 2 ? '<em class="is-critical">Admin escalated</em>' : Number(call.escalation_level || 0) === 1 ? '<em class="is-high">HOD escalated</em>' : ""}</span>
             <strong>${escapeHTML(call.equipment || "Equipment not specified")}</strong>
             <small><i data-lucide="map-pin"></i>${escapeHTML(call.department || "No department")} · ${escapeHTML(call.location || "No location")}</small>
             <p>${escapeHTML(call.description || call.issue || "No failure description")}</p>
         </button>
-        <label><i data-lucide="user-round-cog"></i><select aria-label="Assign ${escapeHTML(call.ticket || "maintenance call")}" onchange="assignMaintenanceTechnician(${Number(call.id)}, this.value)"><option value="">Unassigned</option>${options}</select></label>
+        <label><i data-lucide="user-round-cog"></i><select aria-label="Assign ${escapeHTML(call.ticket || "maintenance call")}" onfocus="this.dataset.previous=this.value" onchange="requestMaintenanceAssignmentReason(${Number(call.id)}, this)"><option value="">Unassigned</option>${options}</select></label>
     </article>`;
 }
 
-async function assignMaintenanceTechnician(ticketId, username) {
+function requestMaintenanceAssignmentReason(ticketId, select) {
+    document.getElementById("maintenanceAssignmentDialog")?.remove();
+    const modal = document.createElement("div");
+    modal.id = "maintenanceAssignmentDialog";
+    modal.className = "downtime-modal-backdrop";
+    modal.innerHTML = `<section class="downtime-dialog" role="dialog" aria-modal="true"><form><header><span class="downtime-dialog-icon"><i data-lucide="user-round-cog"></i></span><div><small>Audited assignment</small><h2>Explain this assignment</h2><p>The reason is retained in the call history.</p></div></header><div class="downtime-dialog-body"><label><span>Reason</span><textarea minlength="3" maxlength="500" required placeholder="Workload balancing, skill match, shift handover…"></textarea></label><p class="downtime-dialog-error"></p></div><footer><button type="button" class="downtime-cancel-btn">Cancel</button><button type="submit" class="downtime-save-btn">Update assignment</button></footer></form></section>`;
+    const cancel = () => { select.value = select.dataset.previous || ""; modal.remove(); };
+    modal.querySelector(".downtime-cancel-btn").addEventListener("click", cancel);
+    modal.querySelector("form").addEventListener("submit", async event => {
+        event.preventDefault();
+        const reason = modal.querySelector("textarea").value.trim();
+        if (reason.length < 3) return;
+        modal.remove();
+        await assignMaintenanceTechnician(ticketId, select.value, reason);
+    });
+    document.body.appendChild(modal);
+    window.lucide?.createIcons();
+    modal.querySelector("textarea").focus();
+}
+
+async function assignMaintenanceTechnician(ticketId, username, reason) {
     const select = document.querySelector(`[data-ticket-id="${ticketId}"] select`);
     if (select) select.disabled = true;
     try {
-        const response = await fetch(`/api/engineer/ticket/${ticketId}/assignment`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: username || null }) });
+        const response = await fetch(`/api/engineer/ticket/${ticketId}/assignment`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: username || null, reason }) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || "Unable to assign this maintenance call.");
         const call = maintenanceCalls.find(item => Number(item.id) === Number(ticketId));
@@ -3283,7 +3658,8 @@ function openDowntimeEditor(ticket, currentHours) {
                 <header><span class="downtime-dialog-icon"><i data-lucide="timer-reset"></i></span><div><small>Administrator control</small><h2 id="downtimeDialogTitle">Change downtime</h2><p>${escapeHTML(ticket)}</p></div><button type="button" class="downtime-dialog-close" aria-label="Close downtime editor" onclick="closeDowntimeEditor()"><i data-lucide="x"></i></button></header>
                 <div class="downtime-dialog-body">
                     <div class="downtime-input-grid"><label><span>Hours</span><input id="downtimeHoursInput" type="number" min="0" max="999999" step="1" value="${wholeHours}" required></label><label><span>Minutes</span><input id="downtimeMinutesInput" type="number" min="0" max="59" step="1" value="${minutes}" required></label></div>
-                    <p class="downtime-dialog-note"><i data-lucide="info"></i> This replaces the current downtime value directly. No separate change-history entry is created.</p><p id="downtimeDialogError" class="downtime-dialog-error" role="alert"></p>
+                    <label><span>Reason for manual correction</span><textarea id="downtimeReasonInput" minlength="3" maxlength="500" required placeholder="Explain why the calculated downtime must be changed"></textarea></label>
+                    <p class="downtime-dialog-note"><i data-lucide="info"></i> This correction and its reason are preserved in the audit history.</p><p id="downtimeDialogError" class="downtime-dialog-error" role="alert"></p>
                 </div>
                 <footer><button type="button" class="downtime-cancel-btn" onclick="closeDowntimeEditor()">Cancel</button><button type="submit" class="downtime-save-btn"><i data-lucide="check"></i> Save downtime</button></footer>
             </form>
@@ -3307,16 +3683,18 @@ async function saveDowntimeOverride(event, ticket) {
     const submit = form.querySelector(".downtime-save-btn");
     const hours = Number(form.querySelector("#downtimeHoursInput")?.value);
     const minutes = Number(form.querySelector("#downtimeMinutesInput")?.value);
+    const reason = form.querySelector("#downtimeReasonInput")?.value.trim() || "";
     if (!Number.isInteger(hours) || hours < 0 || hours > 999999 || !Number.isInteger(minutes) || minutes < 0 || minutes > 59) {
         error.textContent = "Enter whole hours and minutes between 0 and 59.";
         return;
     }
+    if (reason.length < 3) { error.textContent = "Add a short reason for this manual correction."; return; }
     submit.disabled = true;
     error.textContent = "";
     try {
         const response = await fetch(`/api/requests/${encodeURIComponent(ticket)}/downtime`, {
             method: "PATCH", headers: { "Content-Type": "application/json", Accept: "application/json" },
-            body: JSON.stringify({ hours: Number((hours + (minutes / 60)).toFixed(2)) }),
+            body: JSON.stringify({ hours: Number((hours + (minutes / 60)).toFixed(2)), reason }),
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || "Unable to change downtime.");
@@ -3659,6 +4037,7 @@ async function loadTicket() {
                 <div class="ticket-assignment-panel">
                     <div><span><i data-lucide="user-round-cog"></i></span><div><strong>Assigned technician</strong><small>Assignment moves a new call into the Assigned board column.</small></div></div>
                     <select id="ticketTechnician"><option value="">Loading technicians…</option></select>
+                    <input id="ticketAssignmentReason" type="text" minlength="3" maxlength="500" placeholder="Reason for assigning or changing technician">
                     <button type="button" onclick="saveTicketAssignment()"><i data-lucide="user-check"></i> Assign</button>
                 </div>
 
@@ -3721,6 +4100,7 @@ async function loadTicket() {
                 <div class="ticket-parts-cost"><span><i data-lucide="receipt-indian-rupee"></i> Repair parts cost</span><strong id="ticketPartsCost">${new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(ticket.parts_cost || 0)}</strong><small id="ticketReservationState">${ticket.parts_reserved ? "Parts reserved for this repair" : ticket.stock_deducted ? "Inventory deducted" : "No parts reserved"}</small></div>
 
                 <label class="ticket-service-cost"><span>Additional repair/service cost</span><small>Total external service, labour or travel for this ticket, including previous attempts${ticket.incurred_service_cost ? ` (${formatTicketCurrency(ticket.incurred_service_cost)} already incurred)` : ""}.</small><input id="ticketServiceCost" type="number" min="${Number(ticket.incurred_service_cost || 0).toFixed(2)}" step="0.01" value="${Number(ticket.service_cost || 0).toFixed(2)}"></label>
+                <label class="ticket-service-cost"><span>Reason for cost or part change</span><small>Required whenever service cost or spare-parts usage is changed.</small><input id="ticketCostChangeReason" type="text" minlength="3" maxlength="500" placeholder="New part used, revised vendor charge, correction…"></label>
 
                 <div class="ticket-repair-summary ${ticket.replacement_recommended ? "is-warning" : ""}">
                     <div><span>Total for this ticket</span><strong>${formatTicketCurrency(ticket.total_repair_cost)}</strong></div>
@@ -3745,6 +4125,8 @@ async function loadTicket() {
                 <p id="ticketAttachmentProgress" class="ticket-attachment-progress" role="status"></p>
                 <div id="ticketAttachmentList" class="ticket-attachment-list"><p>Loading attachments…</p></div>
             </div>
+
+            <div class="ticket-card full ticket-audit-card"><h2>Audited change history</h2><p>Reasons recorded for assignment, cost and manual override changes.</p><div class="ticket-audit-list">${(ticket.audit_history || []).length ? ticket.audit_history.map(entry => `<article><span><i data-lucide="history"></i></span><div><strong>${escapeHTML(String(entry.action || "Change").replaceAll("_", " "))}</strong><p>${escapeHTML(entry.reason || "")}</p><small>${escapeHTML(entry.actor || "System")} · ${entry.created_at ? new Date(entry.created_at).toLocaleString("en-IN") : ""}</small></div></article>`).join("") : '<p>No manual change reasons have been recorded for this ticket.</p>'}</div></div>
 
             <!-- =========================== -->
 
@@ -3825,6 +4207,7 @@ async function acceptCurrentTicket() {
         const response = await fetch(`/api/engineer/ticket/${currentTicketId}/accept`, { method: "POST" });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || "Unable to accept the call.");
+        if (result.queued_offline) { BioTrackToast.success("Acceptance saved offline", "It will synchronize automatically when internet returns."); return; }
         BioTrackToast.success("Call accepted", "The requesting department has been notified.");
         await loadTicket();
     } catch (error) {
@@ -3865,6 +4248,7 @@ async function submitTicketWorkflow(event, kind) {
         const response = await fetch(`/api/engineer/ticket/${currentTicketId}/${kind}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || `Unable to ${kind} this call.`);
+        if (result.queued_offline) { closeTicketWorkflowDialog(); BioTrackToast.success("Delay saved offline", "It will synchronize automatically when internet returns."); return; }
         closeTicketWorkflowDialog();
         BioTrackToast.success(kind === "handover" ? "Handover completed" : "Delay reported", kind === "handover" ? (result.assigned_to_name ? `${result.assigned_to_name} now owns the call.` : "The engineering head has been notified because no replacement has capacity.") : "The requesting department has been notified.");
         await loadTicket();
@@ -3911,7 +4295,11 @@ async function saveTicketChanges(){
 
                     spare_parts:
 
-                        getSparePartsPayload()
+                        getSparePartsPayload(),
+
+                    service_cost: Number(document.getElementById("ticketServiceCost")?.value || 0),
+
+                    cost_change_reason: document.getElementById("ticketCostChangeReason")?.value.trim() || ""
 
                 })
 
@@ -3920,6 +4308,11 @@ async function saveTicketChanges(){
         );
 
         const data = await response.json();
+
+        if(data.queued_offline){
+            BioTrackToast.success("Saved offline", "This maintenance update will synchronize automatically when internet returns.");
+            return;
+        }
 
         if(data.success){
 
@@ -4002,7 +4395,9 @@ async function updateTicket(start = false, complete = false) {
 
                     complete_work: complete,
 
-                    service_cost: Number(serviceCost?.value || 0)
+                    service_cost: Number(serviceCost?.value || 0),
+
+                    cost_change_reason: document.getElementById("ticketCostChangeReason")?.value.trim() || ""
 
                 })
 
@@ -4011,6 +4406,11 @@ async function updateTicket(start = false, complete = false) {
         );
 
         const data = await response.json();
+
+        if (data.queued_offline) {
+            BioTrackToast.success("Saved offline", "This maintenance update will synchronize automatically when internet returns.");
+            return;
+        }
 
         if (!response.ok) {
 
@@ -4330,9 +4730,11 @@ async function initializeTicketAssignment(ticket) {
 
 async function saveTicketAssignment() {
     const select = document.getElementById("ticketTechnician");
+    const reason = document.getElementById("ticketAssignmentReason")?.value.trim() || "";
     if (!select) return;
+    if (reason.length < 3) { BioTrackToast.warning("Reason required", "Explain why this technician assignment is being changed."); return; }
     try {
-        const response = await fetch(`/api/engineer/ticket/${currentTicketId}/assignment`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: select.value || null }) });
+        const response = await fetch(`/api/engineer/ticket/${currentTicketId}/assignment`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: select.value || null, reason }) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.detail || "Unable to update assignment.");
         document.getElementById("ticketStatus").value = result.status;
@@ -4448,7 +4850,7 @@ const assetsPagination = { page: 1, pageSize: 25 };
 
 function canManageAssetQR() {
     const role = String(localStorage.getItem("role") || "").toLowerCase();
-    return ["admin", "manager", "engineer", "bme", "electrical", "it"].includes(role);
+    return ["admin", "manager", "engineer", "bme", "biomedicalhod", "electrical", "electricalhod", "it", "ithod"].includes(role);
 }
 
 function isAssetAdministrator() {
@@ -4458,17 +4860,17 @@ function isAssetAdministrator() {
 
 function assetRoleServiceTeam() {
     const role = String(localStorage.getItem("role") || "").toLowerCase();
-    if (role === "electrical") return "Electrical";
-    if (role === "it") return "IT";
-    if (role === "engineer" || role === "bme") return "Biomedical";
+    if (["electrical", "electricalhod"].includes(role)) return "Electrical";
+    if (["it", "ithod"].includes(role)) return "IT";
+    if (["engineer", "bme", "biomedicalhod"].includes(role)) return "Biomedical";
     return "";
 }
 
 function assetRegistryCopy() {
     const role = String(localStorage.getItem("role") || "").toLowerCase();
-    if (role === "electrical") return { badge: "Electrical Asset Registry", description: "Manage electrical equipment, maintenance ownership, QR records and lifecycle information from one place." };
-    if (role === "it") return { badge: "IT Asset Registry", description: "Manage IT equipment, infrastructure, QR records and lifecycle information from one place." };
-    if (role === "engineer" || role === "bme") return { badge: "Biomedical Asset Registry", description: "Manage biomedical devices, preventive maintenance, QR records and equipment history from one place." };
+    if (["electrical", "electricalhod"].includes(role)) return { badge: "Electrical Asset Registry", description: "Manage electrical equipment, maintenance ownership, QR records and lifecycle information from one place." };
+    if (["it", "ithod"].includes(role)) return { badge: "IT Asset Registry", description: "Manage IT equipment, infrastructure, QR records and lifecycle information from one place." };
+    if (["engineer", "bme", "biomedicalhod"].includes(role)) return { badge: "Biomedical Asset Registry", description: "Manage biomedical devices, preventive maintenance, QR records and equipment history from one place." };
     return { badge: "Hospital Asset Registry", description: "Manage Biomedical, Electrical and IT assets across the hospital with team ownership, lifecycle information, QR records and maintenance history." };
 }
 
@@ -4503,6 +4905,7 @@ function renderAssets() {
                             ${canManageAssetQR() ? `<button id="assetRelocationRequestsBtn" class="btn-secondary hero-btn">
                                 <i data-lucide="route"></i><span>Relocations</span>
                             </button>` : ""}
+                            ${canManageAssetQR() ? `<button id="assetGatePassBtn" class="btn-secondary hero-btn"><i data-lucide="door-open"></i><span>Gate passes</span></button>` : ""}
                             <button id="importExcelBtn" class="btn-secondary hero-btn">
                                 <i data-lucide="file-up"></i><span>Import</span>
                             </button>
@@ -4620,6 +5023,7 @@ function renderAssets() {
     initializeAddAsset();
     initializeAssetQR();
     initializeAssetRelocations();
+    document.getElementById("assetGatePassBtn")?.addEventListener("click", () => window.GatePass?.openQueue());
     initializeAssetModeSwitcher();
     initializeAssetFilters();
     initializeAssetBulkActions();
@@ -5365,9 +5769,9 @@ const assetFormData = {};
 
 function currentAssetServiceTeam() {
     const role = String(localStorage.getItem("role") || "").toLowerCase();
-    if (role === "electrical") return "Electrical";
-    if (role === "it") return "IT";
-    if (role === "engineer" || role === "bme") return "Biomedical";
+    if (["electrical", "electricalhod"].includes(role)) return "Electrical";
+    if (["it", "ithod"].includes(role)) return "IT";
+    if (["engineer", "bme", "biomedicalhod"].includes(role)) return "Biomedical";
     return assetFormData.service_team || "";
 }
 // ==========================================
@@ -7812,6 +8216,7 @@ const INVENTORY_TEAM_META = {
 };
 
 let inventoryData = [];
+let inventoryForecast = [];
 let filteredInventory = [];
 let currentInventoryId = null;
 let activeInventoryTeam = "all";
@@ -7829,9 +8234,9 @@ function isInventoryManager() {
 
 function inventoryTeamForRole() {
     const role = inventoryRole();
-    if (role === "electrical") return "Electrical";
-    if (role === "it") return "IT";
-    if (role === "engineer") return "Biomedical";
+    if (["electrical", "electricalhod"].includes(role)) return "Electrical";
+    if (["it", "ithod"].includes(role)) return "IT";
+    if (["engineer", "biomedicalhod"].includes(role)) return "Biomedical";
     return null;
 }
 
@@ -7900,6 +8305,8 @@ async function renderInventory() {
             </section>
 
             <section id="inventoryTeamSwitcher" class="inventory-team-switcher" aria-label="Engineering inventory departments"></section>
+
+            <section id="inventoryForecast" class="inventory-forecast" aria-label="Spare-part forecast"><p>Calculating expected spare-part demand…</p></section>
 
             <section class="inventory-kpis" aria-label="Inventory summary">
                 <article class="inventory-kpi inventory-kpi-total">
@@ -8048,10 +8455,13 @@ function selectInventoryTeam(team) {
 async function loadInventory() {
     setInventoryLoading(true);
     try {
-        const response = await fetch(`${INVENTORY_API}/`);
+        const [response, forecastResponse] = await Promise.all([fetch(`${INVENTORY_API}/`), fetch(`${INVENTORY_API}/forecast`)]);
         const result = await response.json().catch(() => []);
         if (!response.ok) throw new Error(result.detail || "Failed to load inventory.");
         inventoryData = Array.isArray(result) ? result : [];
+        const forecastResult = forecastResponse.ok ? await forecastResponse.json() : { items: [] };
+        inventoryForecast = Array.isArray(forecastResult.items) ? forecastResult.items : [];
+        renderInventoryForecast();
         renderInventoryTeamSwitcher();
         refreshInventoryCategoryOptions();
         applyInventoryFilters();
@@ -8065,6 +8475,14 @@ async function loadInventory() {
     } finally {
         setInventoryLoading(false);
     }
+}
+
+function renderInventoryForecast() {
+    const container = document.getElementById("inventoryForecast");
+    if (!container) return;
+    const warnings = inventoryForecast.filter(item => item.warning).slice(0, 8);
+        container.innerHTML = `<header><div><span class="inventory-section-label">30-day demand forecast</span><h2>Parts likely to run short</h2><p>Calculated from recent repair consumption and current available stock.</p></div><strong>${warnings.length} warning${warnings.length === 1 ? "" : "s"}</strong></header>` + (warnings.length ? `<div>${warnings.map(item => `<article><span><i data-lucide="package-search"></i></span><div><strong>${escapeHTML(item.item_name || item.bpk_number)}</strong><small>${escapeHTML(item.service_team || "Engineering")} · ${Number(item.available_stock || 0)} available</small></div><em>Expected ${Number(item.expected_30_day_use || 0)} · reorder ${Number(item.reorder_quantity || 0)}</em></article>`).join("")}</div>` : '<p class="inventory-forecast-healthy"><i data-lucide="circle-check-big"></i> No predicted shortages in the next 30 days.</p>');
+    window.lucide?.createIcons();
 }
 
 function setInventoryLoading(loading) {
@@ -9849,7 +10267,7 @@ let vendorContracts = [];
 
 function vendorRoleTeam() {
     const role = normalizeDashboardRole(localStorage.getItem("role"));
-    return role === "engineer" ? "Biomedical" : role === "electrical" ? "Electrical" : role === "it" ? "IT" : null;
+    return ["engineer", "biomedicalhod"].includes(role) ? "Biomedical" : ["electrical", "electricalhod"].includes(role) ? "Electrical" : ["it", "ithod"].includes(role) ? "IT" : null;
 }
 
 function vendorIsAdmin() {
@@ -13101,6 +13519,8 @@ function reportsView() {
 
         <div class="reports-export-grid">
 
+            <div class="reports-monthly-export"><label for="reportsMonthlyMonth">Engineering month</label><input id="reportsMonthlyMonth" type="month"><button class="reports-btn-secondary" id="reportsMonthlyEngineeringBtn" type="button"><i class="fa-solid fa-screwdriver-wrench"></i><span><strong>Monthly Engineering PDF</strong><small>Response, downtime, costs, workload and reliability</small></span></button></div>
+
             <button
                 class="reports-btn-secondary reports-executive-pdf"
                 id="reportsPdfBtn">
@@ -14095,6 +14515,9 @@ function initializeReportsExport(){
     registerReportsExport("reportsPdfBtn", "pdf");
     registerReportsExport("reportsExcelBtn", "xlsx");
     registerReportsExport("reportsCsvBtn", "csv");
+    const monthInput=document.getElementById("reportsMonthlyMonth");
+    if(monthInput&&!monthInput.value) monthInput.value=new Date().toISOString().slice(0,7);
+    document.getElementById("reportsMonthlyEngineeringBtn")?.addEventListener("click",downloadMonthlyEngineeringReport);
 
     const scheduleButton=document.getElementById(
 
@@ -14116,6 +14539,22 @@ function initializeReportsExport(){
 
     void loadAndArmReportSchedules();
 
+}
+
+async function downloadMonthlyEngineeringReport(){
+    const button=document.getElementById("reportsMonthlyEngineeringBtn");
+    const month=document.getElementById("reportsMonthlyMonth")?.value||new Date().toISOString().slice(0,7);
+    const original=button?.innerHTML;
+    try{
+        if(button){button.disabled=true;button.innerHTML='<span class="reports-loader"></span> Generating monthly report…';}
+        const response=await fetch(`/api/reports/monthly-engineering.pdf?month=${encodeURIComponent(month)}`);
+        if(!response.ok){const result=await response.json().catch(()=>({}));throw new Error(result.detail||"Unable to generate the monthly engineering report.");}
+        const blob=await response.blob();
+        const url=URL.createObjectURL(blob);
+        const anchor=document.createElement("a");anchor.href=url;anchor.download=`BioTrack-monthly-engineering-${month}.pdf`;document.body.appendChild(anchor);anchor.click();anchor.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+        showReportsToast("Monthly engineering report ready",`The ${month} report was downloaded.`,"success");
+    }catch(error){showReportsToast("Monthly report failed",error.message,"error");}
+    finally{if(button){button.disabled=false;button.innerHTML=original;}}
 }
 
 function currentReportsFilters(){
@@ -14379,8 +14818,11 @@ const usersPagination = { page: 1, pageSize: 10 };
 const USER_ROLE_LABELS = {
     Manager: "Administrator",
     BME: "Biomedical Engineer",
+    BiomedicalHOD: "Biomedical HOD",
     Electrical: "Electrical Engineer",
+    ElectricalHOD: "Electrical HOD",
     IT: "IT Department",
+    ITHOD: "IT HOD",
     User: "Department User",
     WardBoy: "Ward Boy",
     CentralStore: "Central Store",
@@ -14481,7 +14923,7 @@ function renderUserStats(users) {
     const setValue = (id, value) => { const element = document.getElementById(id); if (element) element.textContent = value; };
     setValue("usersTotalCount", users.length);
     setValue("usersAdminCount", users.filter(user => user.role === "Manager").length);
-    setValue("usersEngineerCount", users.filter(user => ["BME", "Electrical", "IT"].includes(user.role)).length);
+    setValue("usersEngineerCount", users.filter(user => ["BME", "BiomedicalHOD", "Electrical", "ElectricalHOD", "IT", "ITHOD"].includes(user.role)).length);
     setValue("usersDepartmentCount", new Set(users.map(user => String(user.department || "").trim().toLowerCase()).filter(Boolean)).size);
 }
 
@@ -14566,7 +15008,7 @@ function showRegisterUser() {
                         <label><span>Full name</span><input id="newName" maxlength="120" autocomplete="name" placeholder="e.g. Anjali Thomas" required></label>
                         <label><span>Username</span><input id="newUsername" minlength="3" maxlength="80" autocomplete="username" placeholder="e.g. anjali.thomas" required></label>
                         <label><span>Department</span><select id="newDept" required>${renderHospitalDepartmentOptions(currentUser?.department)}</select></label>
-                        <label><span>Access role</span><select id="newRole" required><option value="">Select a role</option><option value="Manager">Administrator</option><option value="BME">Biomedical Engineer</option><option value="Electrical">Electrical Engineer</option><option value="IT">IT Department</option><option value="User">Department User</option><option value="WardBoy">Ward Boy</option><option value="CentralStore">Central Store</option><option value="Business">Business Office</option></select></label>
+                        <label><span>Access role</span><select id="newRole" required><option value="">Select a role</option><option value="Manager">Administrator</option><option value="BiomedicalHOD">Biomedical HOD</option><option value="BME">Biomedical Engineer</option><option value="ElectricalHOD">Electrical HOD</option><option value="Electrical">Electrical Engineer</option><option value="ITHOD">IT HOD</option><option value="IT">IT Engineer</option><option value="User">Department User</option><option value="WardBoy">Ward Boy</option><option value="CentralStore">Central Store</option><option value="Business">Business Office</option></select></label>
                         <label id="dispatchCapacityField" hidden><span>Active call capacity</span><input id="newDispatchCapacity" type="number" min="1" max="10" value="${Number(currentUser?.dispatch_capacity || 1)}" required><small>Maximum calls this engineer may own at the same time.</small></label>
                         <label><span>Email address</span><input id="newEmail" type="email" autocomplete="email" placeholder="name@hospital.org" required></label>
                         <label><span>Phone number</span><input id="newPhone" type="tel" autocomplete="tel" placeholder="10-digit mobile number" required></label>
@@ -14588,7 +15030,7 @@ function showRegisterUser() {
     }
     const roleSelect = document.getElementById("newRole");
     const departmentSelect = document.getElementById("newDept");
-    if (departmentSelect) departmentSelect.dataset.previousDepartment = ["WardBoy", "CentralStore", "Business"].includes(currentUser?.role) ? "" : (currentUser?.department || "");
+    if (departmentSelect) departmentSelect.dataset.previousDepartment = ["WardBoy", "CentralStore", "Business", "BiomedicalHOD", "ElectricalHOD", "ITHOD"].includes(currentUser?.role) ? "" : (currentUser?.department || "");
     roleSelect?.addEventListener("change", syncServiceRoleDepartment);
     syncServiceRoleDepartment();
     document.body.classList.add("user-modal-open");
@@ -14602,7 +15044,10 @@ function syncServiceRoleDepartment() {
     if (!roleSelect || !departmentSelect) return;
     const capacityField = document.getElementById("dispatchCapacityField");
     if (capacityField) capacityField.hidden = !["BME", "Electrical", "IT"].includes(roleSelect.value);
-    const lockedDepartment = roleSelect.value === "WardBoy"
+    const lockedDepartment = roleSelect.value === "BiomedicalHOD" ? "Biomedical Engineering"
+        : roleSelect.value === "ElectricalHOD" ? "Electrical Engineering"
+        : roleSelect.value === "ITHOD" ? "IT Department"
+        : roleSelect.value === "WardBoy"
         ? "Hospital Support Services"
         : roleSelect.value === "CentralStore" ? "Central Store"
         : roleSelect.value === "Business" ? "Business Office" : "";
@@ -14700,11 +15145,11 @@ function userInitials(value) {
 }
 
 function userRoleClass(role) {
-    return ({ Manager: "admin", BME: "biomedical", Electrical: "electrical", IT: "it", User: "user", WardBoy: "ward-boy", CentralStore: "central-store", Business: "business" })[role] || "user";
+    return ({ Manager: "admin", BiomedicalHOD: "biomedical", BME: "biomedical", ElectricalHOD: "electrical", Electrical: "electrical", ITHOD: "it", IT: "it", User: "user", WardBoy: "ward-boy", CentralStore: "central-store", Business: "business" })[role] || "user";
 }
 
 function userRoleIcon(role) {
-    return ({ Manager: "shield-check", BME: "heart-pulse", Electrical: "zap", IT: "monitor-cog", User: "user-round", WardBoy: "truck", CentralStore: "warehouse", Business: "landmark" })[role] || "user-round";
+    return ({ Manager: "shield-check", BiomedicalHOD: "shield-check", BME: "heart-pulse", ElectricalHOD: "shield-check", Electrical: "zap", ITHOD: "shield-check", IT: "monitor-cog", User: "user-round", WardBoy: "truck", CentralStore: "warehouse", Business: "landmark" })[role] || "user-round";
 }
 ;
 /* source: dashboard_v2/views/qrScannerView.js */
@@ -15263,17 +15708,19 @@ window.initializeRequestDetails =
 
 async function submitRepairVerification(resolved) {
     const note = document.getElementById("repairVerificationNote")?.value.trim() || "";
+    const scores = ["satisfactionResponse", "satisfactionQuality", "satisfactionCommunication"].map(id => document.getElementById(id)?.value || "");
     if (!resolved && !note) {
         BioTrackToast.warning("Tell the maintenance team what remains unresolved", "Add a short note before reopening this repair.");
         return;
     }
+    if (resolved && scores.some(Boolean) && !scores.every(Boolean)) { BioTrackToast.warning("Complete all three ratings", "Response time, repair quality and communication must be rated together."); return; }
     const buttons = document.querySelectorAll(".repair-verification-actions button");
     buttons.forEach(button => button.disabled = true);
     try {
         const response = await fetch(`/api/user/request-details/${encodeURIComponent(currentRequestTicket)}/verification`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ resolved, note }),
+            body: JSON.stringify({ resolved, note, response_time_score: scores[0] ? Number(scores[0]) : null, repair_quality_score: scores[1] ? Number(scores[1]) : null, communication_score: scores[2] ? Number(scores[2]) : null, satisfaction_comment: document.getElementById("satisfactionComment")?.value.trim() || "" }),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || "Unable to verify this repair.");
@@ -15584,6 +16031,7 @@ async function renderRequestDetails() {
             </div>
             <p>Please confirm whether the equipment is now working correctly. If it is not resolved, BioTrack will automatically reopen the call for the maintenance team.</p>
             <textarea id="repairVerificationNote" maxlength="2000" placeholder="Add a short verification note (required when reopening)"></textarea>
+            <fieldset class="repair-satisfaction"><legend>Optional service rating</legend><p>If you rate the repair, complete all three scores.</p><div><label>Response time<select id="satisfactionResponse"><option value="">Not rated</option><option value="1">1 — Poor</option><option value="2">2</option><option value="3">3 — Good</option><option value="4">4</option><option value="5">5 — Excellent</option></select></label><label>Repair quality<select id="satisfactionQuality"><option value="">Not rated</option><option value="1">1 — Poor</option><option value="2">2</option><option value="3">3 — Good</option><option value="4">4</option><option value="5">5 — Excellent</option></select></label><label>Communication<select id="satisfactionCommunication"><option value="">Not rated</option><option value="1">1 — Poor</option><option value="2">2</option><option value="3">3 — Good</option><option value="4">4</option><option value="5">5 — Excellent</option></select></label></div><input id="satisfactionComment" maxlength="1000" placeholder="Optional feedback for the maintenance team"></fieldset>
             <div class="repair-verification-actions">
                 <button type="button" class="is-reopen" onclick="submitRepairVerification(false)"><i data-lucide="rotate-ccw"></i> Issue remains — reopen</button>
                 <button type="button" class="is-verified" onclick="submitRepairVerification(true)"><i data-lucide="circle-check-big"></i> Working — close call</button>
@@ -17941,6 +18389,9 @@ const ROLE_HOME_PAGES = {
     engineer: "engineerDashboard",
     electrical: "electricalDashboard",
     it: "itDashboard",
+    biomedicalhod: "hodDashboard",
+    electricalhod: "hodDashboard",
+    ithod: "hodDashboard",
     user: "userDashboard",
     wardboy: "wardBoyDashboard",
     centralstore: "centralStore",
@@ -17952,6 +18403,9 @@ const ROLE_PAGE_ACCESS = {
     engineer: new Set(["engineerDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "reports", "qr", "qrAssetProfile", "settings"]),
     electrical: new Set(["electricalDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "qr", "qrAssetProfile", "settings"]),
     it: new Set(["itDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "qr", "qrAssetProfile", "settings"]),
+    biomedicalhod: new Set(["hodDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "reports", "qr", "qrAssetProfile", "settings"]),
+    electricalhod: new Set(["hodDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "qr", "qrAssetProfile", "settings"]),
+    ithod: new Set(["hodDashboard", "ticket", "callManagement", "maintenance", "assets", "assetForm", "assetDetails", "inventory", "storeRequests", "vendors", "pm", "qr", "qrAssetProfile", "settings"]),
     user: new Set(["userDashboard", "newRequest", "myRequests", "myAssets", "assetDetails", "departmentPMSchedule", "requestDetails", "qr", "qrAssetProfile", "settings"]),
     wardboy: new Set(["wardBoyDashboard", "settings"]),
     centralstore: new Set(["centralStore", "settings"]),
@@ -17988,6 +18442,7 @@ const Pages = {
     engineerDashboard: renderEngineerDashboard,
     electricalDashboard: renderElectricalDashboard,
     itDashboard: renderITDashboard,
+    hodDashboard: renderHODDashboard,
     callManagement: renderMaintenance,
     // Admin
     callAssignment: renderMaintenance,

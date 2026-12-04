@@ -24,6 +24,7 @@ from backend.services.pm_service import (
     complete_pm,
     update_all_pm_status
 )
+from backend.services.operational_audit import record_operational_audit
 from backend.auth import get_current_user, require_roles
 
 # ==========================================
@@ -420,6 +421,8 @@ def reschedule_pm_visit(
 
     if schedule.original_scheduled_date is None:
         schedule.original_scheduled_date = schedule.scheduled_date
+    previous_date = schedule.scheduled_date
+    previous_response = schedule.department_response
     schedule.scheduled_date = payload.scheduled_date
     schedule.rescheduled_at = datetime.now()
     schedule.rescheduled_by = current_user.name or current_user.username
@@ -428,6 +431,16 @@ def reschedule_pm_visit(
     schedule.department_response_note = None
     schedule.department_response_at = None
     schedule.status = "Due" if payload.scheduled_date == date.today() else "Upcoming"
+    record_operational_audit(
+        db,
+        "pm_schedule",
+        schedule.id,
+        "pm_rescheduled",
+        payload.reason,
+        current_user,
+        {"scheduled_date": previous_date, "department_response": previous_response},
+        {"scheduled_date": payload.scheduled_date, "department_response": "Pending"},
+    )
     db.commit()
     db.refresh(schedule)
     return {"success": True, "schedule": serialize_pm_schedule(schedule)}

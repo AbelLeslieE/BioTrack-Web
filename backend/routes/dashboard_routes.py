@@ -19,6 +19,7 @@ from backend.models.asset_relocation_request import AssetRelocationRequest
 from backend.models.ward_boy_task import WardBoyTask
 from backend.auth import get_current_user, require_roles
 from backend.services.engineer_dispatch import escalate_overdue_critical_calls
+from backend.services.reliability_intelligence import equipment_reliability_insights, spare_part_forecast
 
 from datetime import date, datetime, timedelta
 
@@ -359,8 +360,8 @@ def notification_feed(
     active_statuses = {"Open", "Assigned", "In Progress", "Awaiting Parts"}
     items: list[dict] = []
 
-    if role in {"manager", "admin", "bme", "electrical", "it"}:
-        dispatch_team = {"bme": "Biomedical", "electrical": "Electrical", "it": "IT"}.get(role)
+    if role in {"manager", "admin", "bme", "biomedicalhod", "electrical", "electricalhod", "it", "ithod"}:
+        dispatch_team = {"bme": "Biomedical", "biomedicalhod": "Biomedical", "electrical": "Electrical", "electricalhod": "Electrical", "it": "IT", "ithod": "IT"}.get(role)
         escalated = escalate_overdue_critical_calls(db, dispatch_team)
         if escalated:
             db.commit()
@@ -546,8 +547,11 @@ def notification_feed(
     else:
         service_team = {
             "bme": "Biomedical",
+            "biomedicalhod": "Biomedical",
             "electrical": "Electrical",
+            "electricalhod": "Electrical",
             "it": "IT",
+            "ithod": "IT",
         }.get(role)
 
         request_query = db.query(Request)
@@ -633,28 +637,46 @@ def notification_feed(
                 request.engineer_start_datetime or request.call_received_datetime,
             )
 
-        if role in {"manager", "admin"}:
-            unassigned_critical = (
+        if role in {"biomedicalhod", "electricalhod", "ithod"}:
+            hod_escalations = (
                 request_query
-                .filter(
-                    Request.priority == "Critical",
-                    Request.status == "Open",
-                    Request.assigned_to_username.is_(None),
-                    Request.escalation_count > 0,
-                )
-                .order_by(Request.last_escalated_at.desc())
-                .limit(10)
+                .filter(Request.status.in_(active_statuses), Request.escalation_level == 1, Request.accepted_at.is_(None))
+                .order_by(Request.hod_escalated_at.desc())
+                .limit(15)
                 .all()
             )
-            for request in unassigned_critical:
+            for request in hod_escalations:
                 add_item(
-                    f"head-alert:{request.id}:{request.escalation_count}",
-                    "critical-unassigned",
-                    f"Engineering head action · {request.ticket_number}",
-                    f"No qualified {request.service_team} engineer has capacity for this critical call.",
+                    f"hod-escalation:{request.id}:{request.escalation_count}",
+                    "hod-escalation",
+                    f"HOD action required · {request.ticket_number}",
+                    f"{request.equipment_name or 'Equipment'} has not been accepted by {request.assigned_to_name or 'an available engineer'}.",
+                    "hodDashboard",
+                    "critical",
+                    request.hod_escalated_at or request.last_escalated_at,
+                )
+
+        if role in {"manager", "admin"}:
+            admin_escalations = (
+                request_query
+                .filter(
+                    Request.status.in_(active_statuses),
+                    Request.escalation_level >= 2,
+                    Request.accepted_at.is_(None),
+                )
+                .order_by(Request.admin_escalated_at.desc())
+                .limit(15)
+                .all()
+            )
+            for request in admin_escalations:
+                add_item(
+                    f"admin-escalation:{request.id}:{request.escalation_count}",
+                    "admin-escalation",
+                    f"Administrator escalation · {request.ticket_number}",
+                    f"The {request.service_team} HOD escalation has not resulted in engineer acceptance.",
                     "callManagement",
                     "critical",
-                    request.last_escalated_at or request.call_received_datetime,
+                    request.admin_escalated_at or request.last_escalated_at,
                 )
 
         low_stock_items = (
@@ -710,6 +732,30 @@ def notification_feed(
                     "critical" if schedule.status == "Overdue" else "warning",
                     schedule.updated_at or schedule.scheduled_date,
                 )
+
+    if role in {"centralstore", "manager", "admin"}:
+        for forecast in [row for row in spare_part_forecast(db) if row["warning"]][:10]:
+            add_item(
+                f"stock-forecast:{forecast['inventory_id']}:{forecast['expected_30_day_use']}",
+                "stock-forecast",
+                "Forecast stock warning",
+                f"{forecast['item_name']} may fall to {forecast['projected_stock']} in 30 days. Suggested reorder: {forecast['reorder_quantity']}.",
+                "inventory",
+                "warning",
+                datetime.now(),
+            )
+
+    if role in {"manager", "admin"}:
+        for insight in [item for item in equipment_reliability_insights(db) if item["replacement_recommended"]][:10]:
+            add_item(
+                f"replacement:{insight['asset_code']}:{insight['repair_cost_percent']}",
+                "replacement",
+                f"Replacement recommended · {insight['asset_code']}",
+                f"{insight['equipment_name']} repair cost is {insight['repair_cost_percent']:.1f}% of purchase value. Administrator review is required.",
+                "assets",
+                "critical",
+                datetime.now(),
+            )
 
     if role in {"business", "manager", "admin"} and inspect(db.get_bind()).has_table("business_budgets"):
         # Reuse the same calculated controls shown in the Business Office so

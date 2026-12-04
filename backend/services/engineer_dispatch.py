@@ -4,7 +4,7 @@ import os
 import random
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import case
+from sqlalchemy import case, or_
 from sqlalchemy.orm import Session
 
 from backend.models.request import Request
@@ -16,6 +16,15 @@ TEAM_ROLES = {
     "Biomedical": "BME",
     "Electrical": "Electrical",
     "IT": "IT",
+}
+TEAM_HOD_ROLES = {
+    "Biomedical": "BiomedicalHOD",
+    "Electrical": "ElectricalHOD",
+    "IT": "ITHOD",
+}
+ROLE_TEAMS = {
+    **{role: team for team, role in TEAM_ROLES.items()},
+    **{role: team for team, role in TEAM_HOD_ROLES.items()},
 }
 
 BUSY_STATUSES = {
@@ -29,15 +38,42 @@ BUSY_STATUSES = {
 PRIORITY_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
 
 
-def _critical_acceptance_minutes() -> int:
+def _acceptance_minutes(priority: str | None) -> int:
+    defaults = {"Critical": 10, "High": 20, "Medium": 45, "Low": 90}
+    key = str(priority or "Medium").title()
+    env_key = f"BIOTRACK_{key.upper()}_ACCEPTANCE_MINUTES"
     try:
-        return max(1, min(int(os.getenv("BIOTRACK_CRITICAL_ACCEPTANCE_MINUTES", "10")), 240))
+        fallback = os.getenv("BIOTRACK_CRITICAL_ACCEPTANCE_MINUTES", "10") if key == "Critical" else str(defaults.get(key, 45))
+        return max(1, min(int(os.getenv(env_key, fallback)), 1440))
     except (TypeError, ValueError):
-        return 10
+        return defaults.get(key, 45)
+
+
+def _hod_action_minutes() -> int:
+    try:
+        return max(1, min(int(os.getenv("BIOTRACK_HOD_ACTION_MINUTES", "20")), 1440))
+    except (TypeError, ValueError):
+        return 20
+
+
+def hod_response_deadline(now: datetime | None = None) -> datetime:
+    return (now or datetime.now()) + timedelta(minutes=_hod_action_minutes())
 
 
 def team_for_engineer(user: User) -> str | None:
     return {role: team for team, role in TEAM_ROLES.items()}.get(user.role)
+
+
+def team_for_engineering_role(user: User) -> str | None:
+    return ROLE_TEAMS.get(user.role)
+
+
+def ensure_escalation_deadline(request: Request, now: datetime | None = None) -> None:
+    """Start the response timer without resetting an already-running deadline."""
+    if request.accepted_at is not None or request.assignment_due_at is not None or request.escalation_due_at is not None:
+        return
+    base = request.assigned_at or request.call_received_datetime or now or datetime.now()
+    request.assignment_due_at = base + timedelta(minutes=_acceptance_minutes(request.priority))
 
 
 def active_assignments(db: Session, username: str, exclude_request_id: int | None = None):
@@ -90,9 +126,8 @@ def mark_assigned(request: Request, engineer: User, db: Session, note: str | Non
     request.assigned_at = now
     request.accepted_at = None
     request.assignment_count = int(request.assignment_count or 0) + 1
-    request.assignment_due_at = (
-        now + timedelta(minutes=_critical_acceptance_minutes()) if request.priority == "Critical" else None
-    )
+    request.assignment_due_at = now + timedelta(minutes=_acceptance_minutes(request.priority))
+    request.escalation_due_at = None
     request.status = "Assigned"
     record_maintenance_event(
         db,
@@ -163,6 +198,7 @@ def dispatch_waiting_calls(db: Session, service_team: str) -> list[tuple[Request
     for request in waiting:
         engineer = assign_available_engineer(db, request)
         if not engineer:
+            ensure_escalation_deadline(request)
             continue
         db.flush()
         assigned.append((request, engineer))
@@ -201,14 +237,15 @@ def escalate_overdue_critical_calls(
     db: Session,
     service_team: str | None = None,
 ) -> list[dict]:
-    """Reassign critical calls whose engineer did not accept before the deadline."""
+    """Escalate unaccepted calls through team HOD and then administrator."""
     now = datetime.now()
     query = db.query(Request).filter(
-        Request.priority == "Critical",
-        Request.status == "Assigned",
+        Request.status.in_(("Open", "Assigned")),
         Request.accepted_at.is_(None),
-        Request.assignment_due_at.is_not(None),
-        Request.assignment_due_at <= now,
+        or_(
+            (Request.assignment_due_at.is_not(None) & (Request.assignment_due_at <= now)),
+            (Request.escalation_due_at.is_not(None) & (Request.escalation_due_at <= now)),
+        ),
     )
     if service_team:
         query = query.filter(Request.service_team == service_team)
@@ -217,36 +254,39 @@ def escalate_overdue_critical_calls(
 
     results: list[dict] = []
     for request in query.all():
-        previous_username = request.assigned_to_username
-        previous_name = request.assigned_to_name or previous_username or "Assigned engineer"
-        request.last_assigned_username = previous_username
-        request.assigned_to_username = None
-        request.assigned_to_name = None
-        request.assigned_at = None
-        request.assignment_due_at = None
-        request.status = "Open"
-        request.escalation_count = int(request.escalation_count or 0) + 1
-        request.last_escalated_at = now
-        record_maintenance_event(
-            db,
-            request,
-            "critical_escalated",
-            None,
-            f"{previous_name} did not accept within the configured response time.",
-            now,
-        )
-        replacement = assign_available_engineer(
-            db, request, {previous_username} if previous_username else set()
-        )
-        if replacement:
-            outcome = f"Reassigned to {replacement.name or replacement.username}."
+        previous_name = request.assigned_to_name or request.assigned_to_username or "No engineer"
+        level = int(request.escalation_level or 0)
+        hod_role = TEAM_HOD_ROLES.get(request.service_team)
+        active_hods = db.query(User).filter(User.role == hod_role, User.is_active.is_(True)).count() if hod_role else 0
+        if level <= 0 and active_hods:
+            request.escalation_level = 1
+            request.hod_escalated_at = now
+            request.assignment_due_at = None
+            request.escalation_due_at = hod_response_deadline(now)
+            request.escalation_count = int(request.escalation_count or 0) + 1
+            request.last_escalated_at = now
+            record_maintenance_event(db, request, "hod_escalated", None, f"{previous_name} did not accept in time. Forwarded to the {request.service_team} HOD.", now)
+            outcome = f"Forwarded to {request.service_team} HOD."
+            target = "HOD"
         else:
-            outcome = "No qualified engineer is available; engineering head action is required."
-            record_maintenance_event(db, request, "critical_unassigned", None, outcome, now)
+            request.escalation_level = 2
+            request.admin_escalated_at = now
+            request.assignment_due_at = None
+            request.escalation_due_at = None
+            request.escalation_count = int(request.escalation_count or 0) + 1
+            request.last_escalated_at = now
+            note = "No active team HOD is configured." if level <= 0 and not active_hods else "The HOD response window expired without engineer acceptance."
+            record_maintenance_event(db, request, "admin_escalated", None, f"{note} Forwarded to the administrator.", now)
+            outcome = "Forwarded to administrator."
+            target = "Administrator"
         results.append({
             "ticket": request.ticket_number,
             "previous_engineer": previous_name,
-            "replacement": (replacement.name or replacement.username) if replacement else None,
-            "requires_head_action": replacement is None,
+            "replacement": None,
+            "escalated_to": target,
+            "level": request.escalation_level,
+            "requires_head_action": request.escalation_level == 1,
+            "requires_admin_action": request.escalation_level == 2,
+            "outcome": outcome,
         })
     return results

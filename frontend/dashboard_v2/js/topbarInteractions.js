@@ -52,7 +52,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     const homePage = () => {
         const role = (localStorage.getItem("role") || "").toLowerCase();
-        return ({ manager: "dashboard", admin: "dashboard", bme: "engineerDashboard", engineer: "engineerDashboard", electrical: "electricalDashboard", it: "itDashboard", user: "userDashboard" })[role] || "dashboard";
+        return ({ manager: "dashboard", admin: "dashboard", bme: "engineerDashboard", engineer: "engineerDashboard", electrical: "electricalDashboard", it: "itDashboard", biomedicalhod: "hodDashboard", electricalhod: "hodDashboard", ithod: "hodDashboard", user: "userDashboard" })[role] || "dashboard";
     };
 
     accountMenu.classList.add("is-account-menu");

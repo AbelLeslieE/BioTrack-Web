@@ -5,13 +5,14 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query as ApiQuery
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Query, Session
-from sqlalchemy import func
+from sqlalchemy import func, inspect
 
 from backend.auth import get_current_user, require_roles
 from backend.database import get_db
 from backend.models.asset import Asset
 from backend.models.inventory import Inventory
 from backend.models.maintenance_event import MaintenanceEvent
+from backend.models.operational_audit import OperationalAudit
 from backend.models.request import Request
 from backend.models.user import User
 from backend.models.ward_boy_task import WardBoyTask
@@ -23,18 +24,25 @@ from backend.services.maintenance_timeline import (
 from backend.services.engineer_dispatch import (
     BUSY_STATUSES,
     TEAM_ROLES,
+    TEAM_HOD_ROLES,
     assign_available_engineer,
     dispatch_waiting_calls,
     engineer_availability,
     escalate_overdue_critical_calls,
     mark_assigned,
+    ensure_escalation_deadline,
+    hod_response_deadline,
     team_for_engineer,
+    team_for_engineering_role,
 )
 from backend.services.ward_boy_service import serialize_ward_boy_task
 from backend.services.repair_costs import incurred_cost_components, incurred_cost_expression
+from backend.services.operational_audit import record_operational_audit
+from backend.services.reliability_intelligence import equipment_reliability_insights
 
 
-ENGINEER_ROLES = ("Manager", "BME", "Electrical", "IT")
+ENGINEER_ROLES = ("Manager", "BME", "BiomedicalHOD", "Electrical", "ElectricalHOD", "IT", "ITHOD")
+HOD_ROLES = tuple(TEAM_HOD_ROLES.values())
 VALID_STATUSES = {
     "Open",
     "Assigned",
@@ -58,13 +66,7 @@ router = APIRouter(
 
 def _service_team_for(current_user: User) -> str | None:
     """Managers can see every call; each engineering role sees its own discipline."""
-    if current_user.role == "BME":
-        return "Biomedical"
-    if current_user.role == "Electrical":
-        return "Electrical"
-    if current_user.role == "IT":
-        return "IT"
-    return None
+    return team_for_engineering_role(current_user)
 
 
 def _calls_for_team(db: Session, current_user: User) -> Query:
@@ -251,7 +253,7 @@ def engineer_dashboard(
 ):
     team_calls = _calls_for_team(db, current_user)
     calls_query = team_calls
-    if current_user.role != "Manager":
+    if current_user.role in TEAM_ROLES.values():
         calls_query = calls_query.filter(Request.assigned_to_username == current_user.username)
     calls = calls_query.order_by(Request.call_received_datetime.desc()).all()
     active_statuses = set(BUSY_STATUSES) | {"Open"}
@@ -266,7 +268,7 @@ def engineer_dashboard(
 
     return {
         "service_team": service_team or "All",
-        "availability": engineer_availability(db, current_user) if current_user.role != "Manager" else None,
+        "availability": engineer_availability(db, current_user) if current_user.role in TEAM_ROLES.values() else None,
         "assigned_calls": sum(call.status in active_statuses for call in calls),
         "in_progress": sum(call.status == "In Progress" for call in calls),
         "critical_calls": sum(call.priority == "Critical" and call.status in active_statuses for call in calls),
@@ -324,7 +326,6 @@ def get_ticket(
     )
     if not ticket:
         raise HTTPException(status_code=404, detail="Maintenance call not found.")
-
     ward_boy_tasks = (
         db.query(WardBoyTask)
         .filter(WardBoyTask.request_id == ticket.id)
@@ -335,6 +336,13 @@ def get_ticket(
     saved_parts = _saved_spare_parts(ticket.spare_parts)
     consumed_parts = _consumed_spare_parts(ticket)
     incurred_parts_cost, incurred_service_cost = incurred_cost_components(ticket)
+    audit_history = []
+    if inspect(db.get_bind()).has_table("operational_audit"):
+        audit_rows = db.query(OperationalAudit).filter(
+            OperationalAudit.entity_type == "maintenance_request",
+            OperationalAudit.entity_id.in_([str(ticket.id), str(ticket.ticket_number)]),
+        ).order_by(OperationalAudit.created_at.desc()).limit(100).all()
+        audit_history = [{"action": row.action, "reason": row.reason, "actor": row.actor_name or row.actor_username, "created_at": row.created_at} for row in audit_rows]
     return {
         "id": ticket.id,
         "ticket": ticket.ticket_number,
@@ -353,6 +361,10 @@ def get_ticket(
         "accepted_at": ticket.accepted_at,
         "assignment_count": ticket.assignment_count or 0,
         "escalation_count": ticket.escalation_count or 0,
+        "escalation_level": ticket.escalation_level or 0,
+        "hod_escalated_at": ticket.hod_escalated_at,
+        "hod_acknowledged_at": ticket.hod_acknowledged_at,
+        "admin_escalated_at": ticket.admin_escalated_at,
         "handover_count": ticket.handover_count or 0,
         "can_accept": bool(
             ticket.assigned_to_username == getattr(current_user, "username", None) and ticket.accepted_at is None
@@ -378,6 +390,7 @@ def get_ticket(
         "total_repair_cost": round((ticket.parts_cost or 0) + (ticket.service_cost or 0), 2),
         "verification_status": ticket.verification_status or "Not Required",
         "timeline": serialize_maintenance_timeline(ticket),
+        "audit_history": audit_history,
         **_repair_cost_summary(db, ticket),
         "ward_boy_tasks": [serialize_ward_boy_task(task, ticket) for task in ward_boy_tasks],
     }
@@ -396,15 +409,8 @@ def mark_ticket_viewed(
     if not has_maintenance_event(ticket, "ticket_viewed"):
         record_maintenance_event(db, ticket, "ticket_viewed", current_user)
         changed = True
-    if (
-        ticket.assigned_to_username == current_user.username
-        and ticket.accepted_at is None
-        and ticket.status == "Assigned"
-    ):
-        # Viewing acknowledges the escalation timer; accepting remains a
-        # separate, explicit engineer action for department notifications.
-        ticket.assignment_due_at = None
-        changed = True
+    # Viewing is tracked, but only explicit acceptance stops the hierarchy
+    # timer. This prevents an opened-but-ignored call from becoming invisible.
     if changed:
         db.commit()
     return {"success": True, "accepted_at": ticket.accepted_at}
@@ -439,6 +445,9 @@ def get_maintenance(
                 "accepted_at": call.accepted_at,
                 "assignment_due_at": call.assignment_due_at,
                 "escalation_count": call.escalation_count or 0,
+                "escalation_level": call.escalation_level or 0,
+                "hod_escalated_at": call.hod_escalated_at,
+                "admin_escalated_at": call.admin_escalated_at,
                 "handover_count": call.handover_count or 0,
                 "priority": call.priority,
                 "downtime": call.final_downtime_hours or 0,
@@ -463,10 +472,12 @@ class TicketUpdate(BaseModel):
     start_work: bool = False
     complete_work: bool = False
     service_cost: float | None = Field(default=None, ge=0, le=100_000_000)
+    cost_change_reason: str = Field(default="", max_length=500)
 
 
 class AssignmentUpdate(BaseModel):
     username: str | None = None
+    reason: str = Field(min_length=3, max_length=500)
 
 
 class AvailabilityUpdate(BaseModel):
@@ -486,6 +497,78 @@ class HandoverRequest(BaseModel):
 
 class DelayRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
+
+
+class HODAcknowledgement(BaseModel):
+    note: str = Field(min_length=3, max_length=500)
+
+
+@router.get("/hod-dashboard")
+def hod_dashboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in HOD_ROLES:
+        raise HTTPException(status_code=403, detail="This dashboard is available only to engineering HODs.")
+    team = team_for_engineering_role(current_user)
+    if escalate_overdue_critical_calls(db, team):
+        db.commit()
+    active_statuses = set(BUSY_STATUSES) | {"Open"}
+    calls = db.query(Request).filter(Request.service_team == team).order_by(Request.call_received_datetime.desc()).all()
+    engineers = db.query(User).filter(User.role == TEAM_ROLES[team], User.is_active.is_(True)).order_by(User.name).all()
+    escalated = [call for call in calls if call.status in active_statuses and call.accepted_at is None and int(call.escalation_level or 0) >= 1]
+    return {
+        "service_team": team,
+        "active_calls": sum(call.status in active_statuses for call in calls),
+        "unassigned_calls": sum(call.status == "Open" and not call.assigned_to_username for call in calls),
+        "critical_calls": sum(call.status in active_statuses and call.priority == "Critical" for call in calls),
+        "hod_escalations": sum(call.status in active_statuses and call.accepted_at is None and int(call.escalation_level or 0) == 1 for call in calls),
+        "admin_escalations": sum(call.status in active_statuses and call.accepted_at is None and int(call.escalation_level or 0) >= 2 for call in calls),
+        "engineers": [{
+            "username": engineer.username,
+            "name": engineer.name or engineer.username,
+            **engineer_availability(db, engineer),
+        } for engineer in engineers],
+        "escalated_calls": [{
+            "id": call.id,
+            "ticket": call.ticket_number,
+            "equipment": call.equipment_name,
+            "department": call.department,
+            "location": call.location,
+            "priority": call.priority,
+            "status": call.status,
+            "assigned_to_name": call.assigned_to_name or "Unassigned",
+            "escalation_level": int(call.escalation_level or 0),
+            "escalated_at": call.admin_escalated_at or call.hod_escalated_at,
+            "hod_acknowledged_at": call.hod_acknowledged_at,
+            "hod_acknowledged_by": call.hod_acknowledged_by or "",
+            "response_due_at": call.escalation_due_at or call.assignment_due_at,
+        } for call in escalated[:50]],
+    }
+
+
+@router.post("/ticket/{ticket_id}/hod-acknowledge")
+def acknowledge_hod_escalation(
+    ticket_id: int,
+    payload: HODAcknowledgement,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in HOD_ROLES:
+        raise HTTPException(status_code=403, detail="Only the corresponding engineering HOD can acknowledge this escalation.")
+    ticket = _calls_for_team(db, current_user).filter(Request.id == ticket_id).with_for_update().first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Maintenance call not found.")
+    if int(ticket.escalation_level or 0) != 1 or ticket.accepted_at is not None:
+        raise HTTPException(status_code=409, detail="This call is not awaiting HOD action.")
+    now = datetime.now()
+    ticket.hod_acknowledged_at = now
+    ticket.hod_acknowledged_by = current_user.username
+    ticket.escalation_due_at = hod_response_deadline(now)
+    record_maintenance_event(db, ticket, "hod_acknowledged", current_user, payload.note.strip(), now)
+    record_operational_audit(db, "maintenance_request", ticket.ticket_number or ticket.id, "hod_acknowledged", payload.note, current_user, {"escalation_level": 1}, {"escalation_level": 1, "response_due_at": ticket.escalation_due_at})
+    db.commit()
+    return {"success": True, "response_due_at": ticket.escalation_due_at}
 
 
 @router.get("/availability")
@@ -618,6 +701,7 @@ def accept_ticket(
     if ticket.accepted_at is None:
         ticket.accepted_at = datetime.now()
         ticket.assignment_due_at = None
+        ticket.escalation_due_at = None
         record_maintenance_event(db, ticket, "call_accepted", current_user, "Engineer accepted the call.", ticket.accepted_at)
         db.commit()
     return {"success": True, "accepted_at": ticket.accepted_at, "status": ticket.status}
@@ -637,6 +721,12 @@ def handover_ticket(
         raise HTTPException(status_code=403, detail="Only the assigned engineer can hand over this call.")
     if ticket.status not in BUSY_STATUSES:
         raise HTTPException(status_code=409, detail="Only an active assigned call can be handed over.")
+
+    before_assignment = {
+        "username": ticket.assigned_to_username,
+        "name": ticket.assigned_to_name,
+        "status": ticket.status,
+    }
 
     previous_username = ticket.assigned_to_username
     previous_name = ticket.assigned_to_name or previous_username or "Previous engineer"
@@ -678,6 +768,23 @@ def handover_ticket(
             "critical_unassigned" if ticket.priority == "Critical" else "engineer_reassigned",
             current_user,
             "No replacement engineer currently has capacity; the call is waiting for the engineering head.",
+        )
+        ensure_escalation_deadline(ticket)
+    after_assignment = {
+        "username": ticket.assigned_to_username,
+        "name": ticket.assigned_to_name,
+        "status": ticket.status,
+    }
+    if before_assignment != after_assignment:
+        record_operational_audit(
+            db,
+            "maintenance_request",
+            ticket.ticket_number or ticket.id,
+            "handover",
+            payload.reason,
+            current_user,
+            before_assignment,
+            after_assignment,
         )
     db.commit()
     return {
@@ -808,6 +915,17 @@ def engineer_performance(
     }
 
 
+@router.get("/reliability-insights")
+def reliability_insights(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return {
+        "lookback_days": 180,
+        "items": equipment_reliability_insights(db, _service_team_for(current_user)),
+    }
+
+
 @router.patch("/ticket/{ticket_id}/assignment")
 def assign_ticket(
     ticket_id: int,
@@ -824,9 +942,15 @@ def assign_ticket(
     if not ticket:
         raise HTTPException(status_code=404, detail="Maintenance call not found.")
 
+    before_assignment = {
+        "username": ticket.assigned_to_username,
+        "name": ticket.assigned_to_name,
+        "status": ticket.status,
+    }
+
     if payload.username:
         technician = db.query(User).filter(User.username == payload.username).first()
-        if not technician or _service_team_for(technician) != ticket.service_team:
+        if not technician or technician.role != TEAM_ROLES.get(ticket.service_team):
             raise HTTPException(status_code=422, detail="Select a technician from this engineering department.")
         availability = engineer_availability(db, technician, exclude_request_id=ticket.id)
         if not availability["available"]:
@@ -850,6 +974,7 @@ def assign_ticket(
         ticket.assignment_due_at = None
         if ticket.status == "Assigned":
             ticket.status = "Open"
+        ensure_escalation_deadline(ticket)
         if previous_name:
             record_maintenance_event(
                 db,
@@ -858,6 +983,22 @@ def assign_ticket(
                 current_user,
                 f"{previous_name} was removed from this call.",
             )
+    after_assignment = {
+        "username": ticket.assigned_to_username,
+        "name": ticket.assigned_to_name,
+        "status": ticket.status,
+    }
+    if before_assignment != after_assignment:
+        record_operational_audit(
+            db,
+            "maintenance_request",
+            ticket.ticket_number or ticket.id,
+            "assignment_override",
+            payload.reason,
+            current_user,
+            before_assignment,
+            after_assignment,
+        )
     db.commit()
     return {
         "success": True,
@@ -906,6 +1047,11 @@ def update_ticket(
 
     selected_parts = _normalise_spare_parts(payload.spare_parts)
     saved_parts = _saved_spare_parts(ticket.spare_parts)
+    original_costs = {
+        "parts_cost": round(float(ticket.parts_cost or 0), 2),
+        "service_cost": round(float(ticket.service_cost or 0), 2),
+        "spare_parts": saved_parts,
+    }
     consumed_parts = _consumed_spare_parts(ticket)
     selected_additions = _additional_spare_parts(selected_parts, consumed_parts)
     saved_additions = _additional_spare_parts(saved_parts, consumed_parts)
@@ -929,6 +1075,18 @@ def update_ticket(
         ticket.incurred_parts_cost = ticket.parts_cost
         ticket.incurred_service_cost = service_cost
 
+    updated_costs = {
+        "parts_cost": round(float(ticket.parts_cost or 0), 2),
+        "service_cost": service_cost,
+        "spare_parts": selected_parts,
+    }
+    costs_changed = original_costs != updated_costs
+    if costs_changed and len(payload.cost_change_reason.strip()) < 3:
+        raise HTTPException(
+            status_code=422,
+            detail="Add a reason for changing repair costs or spare parts.",
+        )
+
     previous_status = ticket.status
     ticket.engineer_notes = payload.engineer_notes
     ticket.work_done = payload.work_done
@@ -946,6 +1104,7 @@ def update_ticket(
     if payload.start_work and ticket.accepted_at is None:
         ticket.accepted_at = datetime.now()
         ticket.assignment_due_at = None
+        ticket.escalation_due_at = None
         record_maintenance_event(db, ticket, "call_accepted", current_user, "Engineer accepted and started the call.", ticket.accepted_at)
 
     if ticket.status == "In Progress" and previous_status != "In Progress":
@@ -984,6 +1143,24 @@ def update_ticket(
     if payload.complete_work:
         db.flush()
         newly_assigned = dispatch_waiting_calls(db, ticket.service_team)
+    if costs_changed:
+        record_operational_audit(
+            db,
+            "maintenance_request",
+            ticket.ticket_number or ticket.id,
+            "repair_cost_changed",
+            payload.cost_change_reason,
+            current_user,
+            original_costs,
+            updated_costs,
+        )
+        record_maintenance_event(
+            db,
+            ticket,
+            "cost_adjusted",
+            current_user,
+            payload.cost_change_reason,
+        )
     db.commit()
     db.refresh(ticket)
     return {

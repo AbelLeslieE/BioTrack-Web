@@ -250,17 +250,19 @@ window.initializeRequestDetails =
 
 async function submitRepairVerification(resolved) {
     const note = document.getElementById("repairVerificationNote")?.value.trim() || "";
+    const scores = ["satisfactionResponse", "satisfactionQuality", "satisfactionCommunication"].map(id => document.getElementById(id)?.value || "");
     if (!resolved && !note) {
         BioTrackToast.warning("Tell the maintenance team what remains unresolved", "Add a short note before reopening this repair.");
         return;
     }
+    if (resolved && scores.some(Boolean) && !scores.every(Boolean)) { BioTrackToast.warning("Complete all three ratings", "Response time, repair quality and communication must be rated together."); return; }
     const buttons = document.querySelectorAll(".repair-verification-actions button");
     buttons.forEach(button => button.disabled = true);
     try {
         const response = await fetch(`/api/user/request-details/${encodeURIComponent(currentRequestTicket)}/verification`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ resolved, note }),
+            body: JSON.stringify({ resolved, note, response_time_score: scores[0] ? Number(scores[0]) : null, repair_quality_score: scores[1] ? Number(scores[1]) : null, communication_score: scores[2] ? Number(scores[2]) : null, satisfaction_comment: document.getElementById("satisfactionComment")?.value.trim() || "" }),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || "Unable to verify this repair.");

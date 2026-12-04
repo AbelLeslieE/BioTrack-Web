@@ -1,8 +1,10 @@
 import unittest
+from types import SimpleNamespace
 
 from pydantic import ValidationError
 
 from backend.routes.user_routes import ALLOWED_ROLES, UserCreate, UserUpdate
+from backend.auth import require_roles
 
 
 def valid_user(**overrides):
@@ -25,6 +27,12 @@ class UserValidationTests(unittest.TestCase):
 
     def test_central_store_is_a_supported_login_role(self):
         self.assertIn("CentralStore", ALLOWED_ROLES)
+
+    def test_engineering_hod_roles_are_supported(self):
+        self.assertTrue({"BiomedicalHOD", "ElectricalHOD", "ITHOD"}.issubset(ALLOWED_ROLES))
+        self.assertEqual(require_roles("BME")(current_user=SimpleNamespace(role="BiomedicalHOD")).role, "BiomedicalHOD")
+        self.assertEqual(require_roles("Electrical")(current_user=SimpleNamespace(role="ElectricalHOD")).role, "ElectricalHOD")
+        self.assertEqual(require_roles("IT")(current_user=SimpleNamespace(role="ITHOD")).role, "ITHOD")
 
     def test_new_users_require_a_strong_initial_password(self):
         with self.assertRaises(ValidationError):

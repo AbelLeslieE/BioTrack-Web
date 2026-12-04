@@ -756,6 +756,8 @@ function reportsView() {
 
         <div class="reports-export-grid">
 
+            <div class="reports-monthly-export"><label for="reportsMonthlyMonth">Engineering month</label><input id="reportsMonthlyMonth" type="month"><button class="reports-btn-secondary" id="reportsMonthlyEngineeringBtn" type="button"><i class="fa-solid fa-screwdriver-wrench"></i><span><strong>Monthly Engineering PDF</strong><small>Response, downtime, costs, workload and reliability</small></span></button></div>
+
             <button
                 class="reports-btn-secondary reports-executive-pdf"
                 id="reportsPdfBtn">

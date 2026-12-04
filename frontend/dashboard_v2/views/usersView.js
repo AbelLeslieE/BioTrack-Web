@@ -6,8 +6,11 @@ const usersPagination = { page: 1, pageSize: 10 };
 const USER_ROLE_LABELS = {
     Manager: "Administrator",
     BME: "Biomedical Engineer",
+    BiomedicalHOD: "Biomedical HOD",
     Electrical: "Electrical Engineer",
+    ElectricalHOD: "Electrical HOD",
     IT: "IT Department",
+    ITHOD: "IT HOD",
     User: "Department User",
     WardBoy: "Ward Boy",
     CentralStore: "Central Store",
@@ -108,7 +111,7 @@ function renderUserStats(users) {
     const setValue = (id, value) => { const element = document.getElementById(id); if (element) element.textContent = value; };
     setValue("usersTotalCount", users.length);
     setValue("usersAdminCount", users.filter(user => user.role === "Manager").length);
-    setValue("usersEngineerCount", users.filter(user => ["BME", "Electrical", "IT"].includes(user.role)).length);
+    setValue("usersEngineerCount", users.filter(user => ["BME", "BiomedicalHOD", "Electrical", "ElectricalHOD", "IT", "ITHOD"].includes(user.role)).length);
     setValue("usersDepartmentCount", new Set(users.map(user => String(user.department || "").trim().toLowerCase()).filter(Boolean)).size);
 }
 
@@ -193,7 +196,7 @@ function showRegisterUser() {
                         <label><span>Full name</span><input id="newName" maxlength="120" autocomplete="name" placeholder="e.g. Anjali Thomas" required></label>
                         <label><span>Username</span><input id="newUsername" minlength="3" maxlength="80" autocomplete="username" placeholder="e.g. anjali.thomas" required></label>
                         <label><span>Department</span><select id="newDept" required>${renderHospitalDepartmentOptions(currentUser?.department)}</select></label>
-                        <label><span>Access role</span><select id="newRole" required><option value="">Select a role</option><option value="Manager">Administrator</option><option value="BME">Biomedical Engineer</option><option value="Electrical">Electrical Engineer</option><option value="IT">IT Department</option><option value="User">Department User</option><option value="WardBoy">Ward Boy</option><option value="CentralStore">Central Store</option><option value="Business">Business Office</option></select></label>
+                        <label><span>Access role</span><select id="newRole" required><option value="">Select a role</option><option value="Manager">Administrator</option><option value="BiomedicalHOD">Biomedical HOD</option><option value="BME">Biomedical Engineer</option><option value="ElectricalHOD">Electrical HOD</option><option value="Electrical">Electrical Engineer</option><option value="ITHOD">IT HOD</option><option value="IT">IT Engineer</option><option value="User">Department User</option><option value="WardBoy">Ward Boy</option><option value="CentralStore">Central Store</option><option value="Business">Business Office</option></select></label>
                         <label id="dispatchCapacityField" hidden><span>Active call capacity</span><input id="newDispatchCapacity" type="number" min="1" max="10" value="${Number(currentUser?.dispatch_capacity || 1)}" required><small>Maximum calls this engineer may own at the same time.</small></label>
                         <label><span>Email address</span><input id="newEmail" type="email" autocomplete="email" placeholder="name@hospital.org" required></label>
                         <label><span>Phone number</span><input id="newPhone" type="tel" autocomplete="tel" placeholder="10-digit mobile number" required></label>
@@ -215,7 +218,7 @@ function showRegisterUser() {
     }
     const roleSelect = document.getElementById("newRole");
     const departmentSelect = document.getElementById("newDept");
-    if (departmentSelect) departmentSelect.dataset.previousDepartment = ["WardBoy", "CentralStore", "Business"].includes(currentUser?.role) ? "" : (currentUser?.department || "");
+    if (departmentSelect) departmentSelect.dataset.previousDepartment = ["WardBoy", "CentralStore", "Business", "BiomedicalHOD", "ElectricalHOD", "ITHOD"].includes(currentUser?.role) ? "" : (currentUser?.department || "");
     roleSelect?.addEventListener("change", syncServiceRoleDepartment);
     syncServiceRoleDepartment();
     document.body.classList.add("user-modal-open");
@@ -229,7 +232,10 @@ function syncServiceRoleDepartment() {
     if (!roleSelect || !departmentSelect) return;
     const capacityField = document.getElementById("dispatchCapacityField");
     if (capacityField) capacityField.hidden = !["BME", "Electrical", "IT"].includes(roleSelect.value);
-    const lockedDepartment = roleSelect.value === "WardBoy"
+    const lockedDepartment = roleSelect.value === "BiomedicalHOD" ? "Biomedical Engineering"
+        : roleSelect.value === "ElectricalHOD" ? "Electrical Engineering"
+        : roleSelect.value === "ITHOD" ? "IT Department"
+        : roleSelect.value === "WardBoy"
         ? "Hospital Support Services"
         : roleSelect.value === "CentralStore" ? "Central Store"
         : roleSelect.value === "Business" ? "Business Office" : "";
@@ -327,9 +333,9 @@ function userInitials(value) {
 }
 
 function userRoleClass(role) {
-    return ({ Manager: "admin", BME: "biomedical", Electrical: "electrical", IT: "it", User: "user", WardBoy: "ward-boy", CentralStore: "central-store", Business: "business" })[role] || "user";
+    return ({ Manager: "admin", BiomedicalHOD: "biomedical", BME: "biomedical", ElectricalHOD: "electrical", Electrical: "electrical", ITHOD: "it", IT: "it", User: "user", WardBoy: "ward-boy", CentralStore: "central-store", Business: "business" })[role] || "user";
 }
 
 function userRoleIcon(role) {
-    return ({ Manager: "shield-check", BME: "heart-pulse", Electrical: "zap", IT: "monitor-cog", User: "user-round", WardBoy: "truck", CentralStore: "warehouse", Business: "landmark" })[role] || "user-round";
+    return ({ Manager: "shield-check", BiomedicalHOD: "shield-check", BME: "heart-pulse", ElectricalHOD: "shield-check", Electrical: "zap", ITHOD: "shield-check", IT: "monitor-cog", User: "user-round", WardBoy: "truck", CentralStore: "warehouse", Business: "landmark" })[role] || "user-round";
 }

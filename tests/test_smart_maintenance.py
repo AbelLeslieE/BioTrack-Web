@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from backend.models.asset import Asset
 from backend.models.inventory import Inventory
 from backend.models.maintenance_event import MaintenanceEvent
+from backend.models.operational_audit import OperationalAudit
 from backend.models.pm_history import PMHistory
 from backend.models.pm_schedule import PMSchedule
 from backend.models.request import Request
@@ -26,6 +27,7 @@ class SmartMaintenanceWorkflowTests(unittest.TestCase):
         Asset.__table__.create(self.engine)
         Request.__table__.create(self.engine)
         MaintenanceEvent.__table__.create(self.engine)
+        OperationalAudit.__table__.create(self.engine)
         PMSchedule.__table__.create(self.engine)
         PMHistory.__table__.create(self.engine)
         Inventory.__table__.create(self.engine)
@@ -106,6 +108,7 @@ class SmartMaintenanceWorkflowTests(unittest.TestCase):
                 work_done="Replaced the failed power board.",
                 complete_work=True,
                 service_cost=401,
+                cost_change_reason="Power board replacement charge",
             ),
             self.session,
             self.manager,
@@ -131,17 +134,19 @@ class SmartMaintenanceWorkflowTests(unittest.TestCase):
                 work_done="Secured the power connector and tested under load.",
                 complete_work=True,
                 service_cost=401,
+                cost_change_reason="Follow-up connector repair confirmed",
             ),
             self.session,
             self.manager,
         )
         verified = verify_completed_repair(
             ticket.ticket_number,
-            RepairVerification(resolved=True, note="Tested and working normally."),
+            RepairVerification(resolved=True, note="Tested and working normally.", response_time_score=4, repair_quality_score=5, communication_score=4, satisfaction_comment="Good service"),
             self.session,
             self.department_user,
         )
         self.assertEqual(verified["request"]["status"], "Closed")
+        self.assertEqual(ticket.satisfaction_repair_quality, 5)
         event_types = [event.event_type for event in ticket.timeline_events]
         self.assertEqual(event_types.count("repair_completed"), 2)
         self.assertIn("repair_reopened", event_types)
@@ -160,7 +165,7 @@ class SmartMaintenanceWorkflowTests(unittest.TestCase):
 
         original_part = SparePartUse(inventory_id=original.id, quantity=1)
         first = update_ticket(
-            ticket.id, TicketUpdate(status="In Progress", spare_parts=[original_part], complete_work=True, service_cost=385),
+            ticket.id, TicketUpdate(status="In Progress", spare_parts=[original_part], complete_work=True, service_cost=385, cost_change_reason="Initial board replacement"),
             self.session, self.manager,
         )
         self.assertEqual((first["cumulative_repair_cost"], first["replacement_recommended"]), (405, True))
@@ -178,7 +183,7 @@ class SmartMaintenanceWorkflowTests(unittest.TestCase):
 
         for invalid_parts, invalid_cost in [([], 385), ([original_part], 380)]:
             with self.assertRaises(HTTPException) as error:
-                update_ticket(ticket.id, TicketUpdate(status="In Progress", spare_parts=invalid_parts, service_cost=invalid_cost), self.session, self.manager)
+                update_ticket(ticket.id, TicketUpdate(status="In Progress", spare_parts=invalid_parts, service_cost=invalid_cost, cost_change_reason="Attempted follow-up correction"), self.session, self.manager)
             self.assertEqual(error.exception.status_code, 409)
             self.session.rollback()
 
@@ -190,7 +195,7 @@ class SmartMaintenanceWorkflowTests(unittest.TestCase):
             SparePartUse(inventory_id=original.id, quantity=2),
             SparePartUse(inventory_id=additional.id, quantity=1),
         ]
-        progress = TicketUpdate(status="In Progress", spare_parts=followup, service_cost=395)
+        progress = TicketUpdate(status="In Progress", spare_parts=followup, service_cost=395, cost_change_reason="Additional parts used after reopened fault")
         update_ticket(ticket.id, progress, self.session, self.manager)
         self.assertEqual((original.current_stock, original.reserved_stock), (4, 1))
         self.assertEqual((additional.current_stock, additional.reserved_stock), (5, 1))
@@ -237,7 +242,7 @@ class SmartMaintenanceWorkflowTests(unittest.TestCase):
             TicketUpdate(status="In Progress", complete_work=True, spare_parts=[
                 SparePartUse(inventory_id=old_item.id, quantity=1),
                 SparePartUse(inventory_id=new_item.id, quantity=1),
-            ]),
+            ], cost_change_reason="Legacy repair baseline plus new part"),
             self.session, self.manager,
         )
         self.assertEqual((old_item.current_stock, new_item.current_stock), (2, 2))

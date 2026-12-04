@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.models.request import Request
 from backend.models.maintenance_event import MaintenanceEvent
+from backend.models.operational_audit import OperationalAudit
 from backend.models.asset import Asset
 from backend.models.ward_boy_task import WardBoyTask
 from backend.models.user import User
@@ -44,6 +45,7 @@ class MaintenanceRequestTests(unittest.TestCase):
         Request.__table__.create(self.engine)
         Asset.__table__.create(self.engine)
         MaintenanceEvent.__table__.create(self.engine)
+        OperationalAudit.__table__.create(self.engine)
         WardBoyTask.__table__.create(self.engine)
         self.session = sessionmaker(bind=self.engine)()
         self.user = SimpleNamespace(
@@ -118,7 +120,7 @@ class MaintenanceRequestTests(unittest.TestCase):
 
         result = override_request_downtime(
             "BT-OVERRIDE",
-            DowntimeOverride(hours=2.5),
+            DowntimeOverride(hours=2.5, reason="Corrected from verified service log"),
             self.session,
             SimpleNamespace(role="Manager"),
         )
@@ -133,7 +135,7 @@ class MaintenanceRequestTests(unittest.TestCase):
 
     def test_downtime_override_rejects_negative_values(self):
         with self.assertRaises(ValidationError):
-            DowntimeOverride(hours=-0.01)
+            DowntimeOverride(hours=-0.01, reason="Invalid negative correction")
 
     def test_ticket_details_include_current_downtime(self):
         maintenance_request = Request(

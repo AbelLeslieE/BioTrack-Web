@@ -1,4 +1,6 @@
-const CACHE_VERSION = "biotrack-shell-v36";
+const CACHE_VERSION = "biotrack-shell-v37";
+const OFFLINE_DB_NAME = "biotrack-offline";
+const OFFLINE_STORE_NAME = "engineer-actions";
 const OFFLINE_URL = "/offline";
 const PRECACHE_URLS = [
     OFFLINE_URL,
@@ -111,4 +113,45 @@ self.addEventListener("notificationclick", function (event) {
             return clients.openWindow(targetUrl);
         })
     );
+});
+
+function openOfflineDatabase() {
+    return new Promise(function (resolve, reject) {
+        const request = indexedDB.open(OFFLINE_DB_NAME, 1);
+        request.onupgradeneeded = function () {
+            const database = request.result;
+            if (!database.objectStoreNames.contains(OFFLINE_STORE_NAME)) database.createObjectStore(OFFLINE_STORE_NAME, { keyPath: "id", autoIncrement: true });
+        };
+        request.onsuccess = function () { resolve(request.result); };
+        request.onerror = function () { reject(request.error); };
+    });
+}
+
+async function replayEngineerActions() {
+    const database = await openOfflineDatabase();
+    const actions = await new Promise(function (resolve, reject) {
+        const request = database.transaction(OFFLINE_STORE_NAME, "readonly").objectStore(OFFLINE_STORE_NAME).getAll();
+        request.onsuccess = function () { resolve(request.result); };
+        request.onerror = function () { reject(request.error); };
+    });
+    for (const action of actions) {
+        const response = await fetch(action.url, { method: action.method, headers: action.headers, body: action.body, credentials: "same-origin" });
+        if (!response.ok && (response.status >= 500 || [401, 403].includes(response.status))) break;
+        await new Promise(function (resolve, reject) {
+            const request = database.transaction(OFFLINE_STORE_NAME, "readwrite").objectStore(OFFLINE_STORE_NAME).delete(action.id);
+            request.onsuccess = resolve;
+            request.onerror = function () { reject(request.error); };
+        });
+    }
+    database.close();
+    const clientList = await clients.matchAll({ type: "window", includeUncontrolled: true });
+    clientList.forEach(function (client) { client.postMessage({ type: "BIOTRACK_OFFLINE_SYNC_COMPLETE" }); });
+}
+
+self.addEventListener("sync", function (event) {
+    if (event.tag === "biotrack-engineer-sync") event.waitUntil(replayEngineerActions());
+});
+
+self.addEventListener("message", function (event) {
+    if (event.data?.type === "BIOTRACK_SYNC_NOW") event.waitUntil(replayEngineerActions());
 });
