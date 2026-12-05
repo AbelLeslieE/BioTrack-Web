@@ -591,4 +591,3 @@ window.startEngineerDashboard =
 window.renderElectricalDashboard = renderElectricalDashboard;
 window.renderITDashboard = renderITDashboard;
 window.navigateToEngineerHome = navigateToEngineerHome;
-window.toggleEngineerAbsence = toggleEngineerAbsence;

@@ -18434,7 +18434,6 @@ window.startEngineerDashboard =
 window.renderElectricalDashboard = renderElectricalDashboard;
 window.renderITDashboard = renderITDashboard;
 window.navigateToEngineerHome = navigateToEngineerHome;
-window.toggleEngineerAbsence = toggleEngineerAbsence;
 ;
 /* source: dashboard_v2/js/router.js */
 // ==========================================

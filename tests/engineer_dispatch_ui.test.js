@@ -18,6 +18,11 @@ test("engineer dashboard provides range-based self-service absence controls", ()
   assert.match(controller, /Emergency leave/);
   assert.match(controller, /unavailable_from/);
   assert.match(controller, /unavailable_until/);
+  assert.doesNotMatch(
+    controller,
+    /window\.toggleEngineerAbsence\s*=\s*toggleEngineerAbsence/,
+    "the dashboard must not export the removed toggleEngineerAbsence handler"
+  );
 });
 
 test("request confirmation reports automatic assignment and busy engineers are disabled", () => {
