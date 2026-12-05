@@ -326,6 +326,7 @@ CREATE TABLE IF NOT EXISTS operational_audit (
 CREATE TABLE IF NOT EXISTS asset_gate_passes (
     id SERIAL PRIMARY KEY,
     pass_number VARCHAR UNIQUE NOT NULL,
+    request_number VARCHAR UNIQUE,
     asset_id INTEGER NOT NULL REFERENCES assets(id),
     pass_type VARCHAR NOT NULL DEFAULT 'Returnable',
     purpose TEXT NOT NULL,
@@ -342,6 +343,11 @@ CREATE TABLE IF NOT EXISTS asset_gate_passes (
     previous_asset_status VARCHAR,
     requested_by VARCHAR NOT NULL,
     requested_by_name VARCHAR,
+    requester_department VARCHAR,
+    biomedical_received_by VARCHAR,
+    biomedical_received_by_name VARCHAR,
+    biomedical_review_note TEXT,
+    biomedical_received_at TIMESTAMP,
     approved_by VARCHAR,
     approved_by_name VARCHAR,
     approval_note TEXT,
@@ -353,6 +359,7 @@ CREATE TABLE IF NOT EXISTS asset_gate_passes (
 );
 CREATE INDEX IF NOT EXISTS ix_asset_gate_passes_asset_id ON asset_gate_passes(asset_id);
 CREATE INDEX IF NOT EXISTS ix_asset_gate_passes_status ON asset_gate_passes(status);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_asset_gate_passes_request_number ON asset_gate_passes(request_number);
 
 CREATE TABLE IF NOT EXISTS request_attachments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -13,6 +13,7 @@ async function renderMyAssets() {
                     <p id="myAssetsDescription">View department equipment and request an engineering-approved move to another department or room.</p>
                 </div>
                 <div class="department-module-actions">
+                    <button id="departmentGatePassHistory" class="department-action-button"><i data-lucide="door-open"></i> Outward requests</button>
                     <button id="refreshMyAssets" class="department-action-button"><i data-lucide="refresh-cw"></i> Refresh</button>
                 </div>
             </header>
@@ -40,6 +41,7 @@ async function renderMyAssets() {
     `;
 
     document.getElementById("refreshMyAssets").addEventListener("click", loadMyAssets);
+    document.getElementById("departmentGatePassHistory").addEventListener("click", () => window.GatePass?.openQueue());
     document.getElementById("myAssetsSearch").addEventListener("input", applyMyAssetsFilters);
     document.getElementById("myAssetsStatus").addEventListener("change", applyMyAssetsFilters);
     document.getElementById("myAssetsType").addEventListener("change", applyMyAssetsFilters);
@@ -130,7 +132,7 @@ function renderMyAssetsTable() {
             <td>${escapeMyAssetsHtml([asset.manufacturer, asset.model].filter(Boolean).join(" / ") || "-")}</td>
             <td>${escapeMyAssetsHtml(asset.location || "-")}</td>
             <td><span class="department-status ${departmentStatusClass(asset.status)}">${escapeMyAssetsHtml(asset.status || "Unknown")}</span></td>
-            <td><div class="department-asset-actions"><button class="department-view-button" data-asset-id="${asset.id}">View</button><button class="department-relocate-button" data-relocate-asset="${asset.id}" ${pendingMove ? "disabled" : ""}><i data-lucide="route"></i>${pendingMove ? "Move requested" : "Request move"}</button></div></td>
+            <td><div class="department-asset-actions"><button class="department-view-button" data-asset-id="${asset.id}">View</button><button class="department-relocate-button" data-relocate-asset="${asset.id}" ${pendingMove ? "disabled" : ""}><i data-lucide="route"></i>${pendingMove ? "Move requested" : "Request move"}</button><button class="department-relocate-button" data-gate-pass-asset="${asset.id}"><i data-lucide="door-open"></i>Move outside hospital</button></div></td>
         </tr>
     `;
     }).join("");
@@ -141,6 +143,9 @@ function renderMyAssetsTable() {
     body.querySelectorAll("[data-relocate-asset]").forEach(button => button.addEventListener("click", () => {
         const asset = departmentAssets.find(item => Number(item.id) === Number(button.dataset.relocateAsset));
         if (asset) window.AssetRelocation?.openRequest(asset);
+    }));
+    body.querySelectorAll("[data-gate-pass-asset]").forEach(button => button.addEventListener("click", () => {
+        window.GatePass?.openQueue(Number(button.dataset.gatePassAsset));
     }));
     if (window.lucide) window.lucide.createIcons();
     TablePagination.render(document.getElementById("myAssetsPagination"), departmentAssetsPagination, filteredDepartmentAssets.length, renderMyAssetsTable, "assets");

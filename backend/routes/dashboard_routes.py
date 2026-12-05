@@ -16,6 +16,7 @@ from backend.models.inventory import Inventory
 from backend.models.maintenance_event import MaintenanceEvent
 from backend.models.pm_schedule import PMSchedule
 from backend.models.asset_relocation_request import AssetRelocationRequest
+from backend.models.asset_gate_pass import AssetGatePass
 from backend.models.ward_boy_task import WardBoyTask
 from backend.auth import get_current_user, require_roles
 from backend.services.engineer_dispatch import escalate_overdue_critical_calls
@@ -524,6 +525,27 @@ def notification_feed(
                 relocation.reviewed_at or relocation.created_at,
             )
 
+        gate_pass_requests = []
+        if inspect(db.get_bind()).has_table("asset_gate_passes"):
+            gate_pass_requests = (
+                db.query(AssetGatePass)
+                .filter(AssetGatePass.requested_by == current_user.username)
+                .order_by(AssetGatePass.id.desc())
+                .limit(8)
+                .all()
+            )
+        for gate_pass in gate_pass_requests:
+            asset = db.get(Asset, gate_pass.asset_id)
+            add_item(
+                f"gate-pass:{gate_pass.id}:{gate_pass.status}",
+                "gate-pass",
+                f"Outward request · {gate_pass.status}",
+                f"{asset.equipment_name if asset else 'Asset'} · {gate_pass.request_number or gate_pass.pass_number}.",
+                "myAssets",
+                "warning" if gate_pass.status in {"Biomedical Review", "Pending HOD Approval"} else "info",
+                gate_pass.approved_at or gate_pass.updated_at or gate_pass.created_at,
+            )
+
         if current_user.department:
             schedules = (
                 db.query(PMSchedule)
@@ -654,6 +676,35 @@ def notification_feed(
                     "hodDashboard",
                     "critical",
                     request.hod_escalated_at or request.last_escalated_at,
+                )
+
+        gate_pass_table_available = inspect(db.get_bind()).has_table("asset_gate_passes")
+        if role == "bme" and gate_pass_table_available:
+            outward_requests = db.query(AssetGatePass).filter(AssetGatePass.status.in_(("Biomedical Review", "Pending Approval"))).order_by(AssetGatePass.id.desc()).limit(15).all()
+            for gate_pass in outward_requests:
+                asset = db.get(Asset, gate_pass.asset_id)
+                add_item(
+                    f"gate-pass-biomedical:{gate_pass.id}:{gate_pass.status}",
+                    "gate-pass",
+                    "Outward asset awaiting Biomedical verification",
+                    f"{asset.equipment_name if asset else 'Asset'} from {gate_pass.requester_department or 'a hospital department'} · {gate_pass.request_number or gate_pass.pass_number}.",
+                    "assets",
+                    "warning",
+                    gate_pass.created_at,
+                )
+
+        if role == "biomedicalhod" and gate_pass_table_available:
+            hod_gate_passes = db.query(AssetGatePass).filter(AssetGatePass.status == "Pending HOD Approval").order_by(AssetGatePass.biomedical_received_at.desc()).limit(15).all()
+            for gate_pass in hod_gate_passes:
+                asset = db.get(Asset, gate_pass.asset_id)
+                add_item(
+                    f"gate-pass-hod:{gate_pass.id}:{gate_pass.status}",
+                    "gate-pass",
+                    "Gate-pass approval required",
+                    f"Biomedical verified {asset.equipment_name if asset else 'an asset'} · {gate_pass.request_number or gate_pass.pass_number}.",
+                    "assets",
+                    "critical",
+                    gate_pass.biomedical_received_at or gate_pass.updated_at,
                 )
 
         if role in {"manager", "admin"}:

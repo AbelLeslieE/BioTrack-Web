@@ -63,7 +63,7 @@ function renderAssets() {
                             ${canManageAssetQR() ? `<button id="assetRelocationRequestsBtn" class="btn-secondary hero-btn">
                                 <i data-lucide="route"></i><span>Relocations</span>
                             </button>` : ""}
-                            ${canManageAssetQR() ? `<button id="assetGatePassBtn" class="btn-secondary hero-btn"><i data-lucide="door-open"></i><span>Gate passes</span></button>` : ""}
+                            ${["admin", "manager", "engineer", "bme", "biomedicalhod", "electrical", "electricalhod", "it", "ithod"].includes(String(localStorage.getItem("role") || "").toLowerCase()) ? `<button id="assetGatePassBtn" class="btn-secondary hero-btn"><i data-lucide="door-open"></i><span>Outward requests</span></button>` : ""}
                             <button id="importExcelBtn" class="btn-secondary hero-btn">
                                 <i data-lucide="file-up"></i><span>Import</span>
                             </button>
@@ -899,19 +899,16 @@ function updateAssetKPIs(assets) {
         ? `${selectedAssetServiceTeam} assets`
         : "All engineering assets";
 
-    document.getElementById("totalAssets").textContent =
-        assets.length;
+    const setKpiValue = (id, value) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = String(value);
+    };
 
-    document.getElementById("activeAssets").textContent =
-        assets.filter(asset => asset.status === "Active").length;
-
-    document.getElementById("criticalAssets").textContent =
-        assets.filter(asset => asset.status === "Critical").length;
-
-    document.getElementById("pmDue").textContent = 0;
-
-    document.getElementById("calibrationDue").textContent = 0;
-
-    document.getElementById("warrantyDue").textContent = 0;
+    setKpiValue("totalAssets", assets.length);
+    setKpiValue("activeAssets", assets.filter(asset => asset.status === "Active").length);
+    setKpiValue("criticalAssets", assets.filter(asset => asset.status === "Critical").length);
+    setKpiValue("pmDue", 0);
+    setKpiValue("calibrationDue", 0);
+    setKpiValue("warrantyDue", 0);
 
 }
