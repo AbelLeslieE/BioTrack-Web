@@ -19,6 +19,16 @@ test("all three engineering HOD roles have a protected portal", () => {
     assert.match(users, /ITHOD/);
 });
 
+test("user registration assigns HOD from the selected department instead of role options", () => {
+    assert.match(users, /id="newIsHod" type="checkbox"/);
+    assert.match(users, /"Plumbing Department": \{ role: "User", label: "Plumbing HOD" \}/);
+    assert.match(users, /"Finance Department": \{ role: "Business", label: "Finance HOD" \}/);
+    assert.match(users, /is_hod: Boolean\(document\.getElementById\("newIsHod"\)\?\.checked\)/);
+    assert.doesNotMatch(users, /<option value="BiomedicalHOD">/);
+    assert.doesNotMatch(users, /<option value="ElectricalHOD">/);
+    assert.doesNotMatch(users, /<option value="ITHOD">/);
+});
+
 test("HOD portal exposes escalation acknowledgement and reassignment workflow", () => {
     assert.match(portal, /\/api\/engineer\/hod-dashboard/);
     assert.match(portal, /hod-acknowledge/);

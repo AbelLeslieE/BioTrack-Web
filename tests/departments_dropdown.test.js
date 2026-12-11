@@ -8,13 +8,18 @@ function read(relativePath) {
     return fs.readFileSync(path.join(__dirname, "..", relativePath), "utf8");
 }
 
-test("official hospital department list exposes all 27 selectable departments", () => {
+test("hospital department list includes clinical and service departments", () => {
     const context = { window: {}, console };
     context.window.window = context.window;
     vm.createContext(context);
     vm.runInContext(read("frontend/dashboard_v2/js/hospital_departments.js"), context);
 
-    assert.equal(context.window.HOSPITAL_DEPARTMENTS.length, 27);
+    assert.equal(context.window.HOSPITAL_DEPARTMENTS.length, 32);
+    assert.ok(context.window.HOSPITAL_DEPARTMENTS.includes("Biomedical Engineering"));
+    assert.ok(context.window.HOSPITAL_DEPARTMENTS.includes("Electrical Engineering"));
+    assert.ok(context.window.HOSPITAL_DEPARTMENTS.includes("IT Department"));
+    assert.ok(context.window.HOSPITAL_DEPARTMENTS.includes("Plumbing Department"));
+    assert.ok(context.window.HOSPITAL_DEPARTMENTS.includes("Finance Department"));
     assert.ok(context.window.HOSPITAL_DEPARTMENTS.includes("ENT (Ear, Nose and Throat)"));
     assert.ok(context.window.HOSPITAL_DEPARTMENTS.includes("Heart Care Centre (Cardiology)"));
     assert.ok(context.window.HOSPITAL_DEPARTMENTS.includes("Neurosurgery"));

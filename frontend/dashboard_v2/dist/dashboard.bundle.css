@@ -16189,6 +16189,10 @@ body.dark-theme .users-stats article strong{color:var(--dark-text)!important}
 body.dark-theme .users-refresh-button,
 body.dark-theme .users-clear-button,
 body.dark-theme .users-icon-button{background:#17273e;border-color:#3a4d68}
+body.dark-theme .user-department-field>label:first-child{color:var(--dark-text)}
+body.dark-theme .user-hod-assignment{background:#172f55;border-color:#315b96}
+body.dark-theme .user-hod-assignment strong{color:#dbeafe}
+body.dark-theme .user-hod-assignment small{color:#9fb0c6}
 
 body.dark-theme .qr-module-status{
     color:#bbf7d0;
@@ -16953,6 +16957,8 @@ body.dark-theme .app-toast__close:focus-visible {
 @media(max-width:480px){.users-stats{grid-template-columns:1fr 1fr}.users-stats article{align-items:flex-start;flex-direction:column;gap:9px}.users-directory-header{align-items:stretch;flex-direction:column}.users-refresh-button{justify-content:center}.user-editor-form footer{flex-direction:column-reverse}.user-editor-form footer button{width:100%}}
 .users-avatar.is-ward-boy{background:#e0f2fe;color:#0369a1}.users-role-badge.is-ward-boy{background:#e0f2fe;color:#0369a1}
 .users-avatar.is-business{background:#e4f8f3;color:#0f766e}.users-role-badge.is-business{background:#e4f8f3;color:#0f766e}
+.users-avatar.is-hod{background:#ede9fe;color:#6d28d9}.users-role-badge.is-hod{background:#ede9fe;color:#6d28d9}
+.user-department-field{display:flex;min-width:0;flex-direction:column;gap:6px}.user-department-field>label:first-child{color:#435470;font-size:11px;font-weight:800}.user-hod-assignment{display:flex;align-items:flex-start;gap:10px;margin-top:3px;padding:10px 11px;border:1px solid #c7d7fe;border-radius:10px;background:#f3f7ff;cursor:pointer}.user-hod-assignment[hidden]{display:none}.user-form-grid .user-hod-assignment>input{flex:0 0 18px;width:18px;height:18px;margin:1px 0 0;padding:0;accent-color:#2563eb}.user-hod-assignment>span{display:flex;min-width:0;flex-direction:column;gap:2px}.user-hod-assignment strong{color:#1e3a8a;font-size:11px}.user-hod-assignment small{color:#64748b;font-size:10px;line-height:1.4}.user-form-grid select:disabled{cursor:not-allowed;background:#f1f5f9;color:#64748b}
 .user-security-check {
     min-height: 46px;
     display: flex;

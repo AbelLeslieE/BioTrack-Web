@@ -19,6 +19,24 @@ router=APIRouter(
 
 ALLOWED_ROLES = {"Manager", "BME", "BiomedicalHOD", "Electrical", "ElectricalHOD", "IT", "ITHOD", "User", "WardBoy", "CentralStore", "Business"}
 HOD_DEPARTMENTS = {"BiomedicalHOD": "Biomedical Engineering", "ElectricalHOD": "Electrical Engineering", "ITHOD": "IT Department"}
+HOD_ASSIGNMENTS = {
+    "Biomedical Engineering": ("BiomedicalHOD", "BME"),
+    "Electrical Engineering": ("ElectricalHOD", "Electrical"),
+    "IT Department": ("ITHOD", "IT"),
+    "Plumbing Department": ("User", "User"),
+    "Finance Department": ("Business", "Business"),
+}
+HOD_BASE_ROLES = {hod_role: base_role for hod_role, base_role in HOD_ASSIGNMENTS.values() if hod_role != base_role}
+
+
+def resolve_user_role(role: str, department: str, is_hod: bool) -> str:
+    """Translate the form's department-head checkbox into a compatible role."""
+    if is_hod:
+        assignment = HOD_ASSIGNMENTS.get(department)
+        if not assignment:
+            raise HTTPException(status_code=422, detail="HOD can only be assigned to an eligible department")
+        return assignment[0]
+    return HOD_BASE_ROLES.get(role, role)
 
 class UserFields(BaseModel):
     name: str = Field(min_length=1, max_length=120)
@@ -28,6 +46,7 @@ class UserFields(BaseModel):
     phone: str = Field(min_length=1, max_length=30)
     username: str = Field(min_length=3, max_length=80)
     is_active: bool = True
+    is_hod: bool = False
     dispatch_capacity: int = Field(default=1, ge=1, le=10)
 
     @field_validator("name", "department", "role", "phone", "username")
@@ -80,6 +99,7 @@ def get_users(
         "phone":u.phone,
         "username":u.username,
         "is_active": bool(u.is_active),
+        "is_hod": bool(u.is_hod or u.role in HOD_BASE_ROLES),
         "mfa_enabled": bool(u.mfa_enabled),
         "locked_until": u.locked_until,
         "dispatch_capacity": int(u.dispatch_capacity or 1),
@@ -92,7 +112,8 @@ def register(
     db:Session=Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if data.role not in ALLOWED_ROLES:
+    resolved_role = resolve_user_role(data.role, data.department, data.is_hod)
+    if resolved_role not in ALLOWED_ROLES:
         raise HTTPException(status_code=422, detail="Invalid user role")
     existing=db.query(User).filter(User.username==data.username).first()
     if existing:
@@ -105,15 +126,16 @@ def register(
 
     user=User(
         name=data.name,
-        department=HOD_DEPARTMENTS.get(data.role, data.department),
+        department=HOD_DEPARTMENTS.get(resolved_role, data.department),
         email=data.email,
-        role=data.role,
+        role=resolved_role,
+        is_hod=data.is_hod,
         phone=data.phone,
         username=data.username,
         password_hash=hashed,
         created_at=datetime.now(),
         is_active=data.is_active,
-        dispatch_capacity=data.dispatch_capacity if data.role in {"BME", "Electrical", "IT"} else 1,
+        dispatch_capacity=data.dispatch_capacity if resolved_role in {"BME", "Electrical", "IT"} else 1,
     )
 
     db.add(user)
@@ -121,7 +143,7 @@ def register(
         db, "account.created", "success", request=request,
         actor_user_id=current_user.id, actor_username=current_user.username,
         target_type="user", target_id=user.username,
-        details={"role": user.role, "department": user.department}, commit=False,
+        details={"role": user.role, "department": user.department, "is_hod": bool(user.is_hod)}, commit=False,
     )
     db.commit()
     db.refresh(user)
@@ -151,7 +173,8 @@ def update_user(
     db:Session=Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if data.role not in ALLOWED_ROLES:
+    resolved_role = resolve_user_role(data.role, data.department, data.is_hod)
+    if resolved_role not in ALLOWED_ROLES:
         raise HTTPException(status_code=422, detail="Invalid user role")
     user=db.query(User).filter(User.id==user_id).first()
     if not user:
@@ -168,21 +191,27 @@ def update_user(
     if existing:
         raise HTTPException(status_code=409, detail="Username already exists")
 
-    if user.role == "Manager" and user.is_active and (data.role != "Manager" or not data.is_active):
+    if user.role == "Manager" and user.is_active and (resolved_role != "Manager" or not data.is_active):
         manager_count = db.query(User).filter(User.role == "Manager", User.is_active.is_(True)).count()
         if manager_count <= 1:
             raise HTTPException(status_code=409, detail="The last active administrator cannot be demoted.")
 
-    security_changed = user.role != data.role or bool(user.is_active) != bool(data.is_active) or bool(data.password)
+    security_changed = (
+        user.role != resolved_role
+        or bool(user.is_hod) != bool(data.is_hod)
+        or bool(user.is_active) != bool(data.is_active)
+        or bool(data.password)
+    )
 
     user.name=data.name
-    user.department=HOD_DEPARTMENTS.get(data.role, data.department)
-    user.role=data.role
+    user.department=HOD_DEPARTMENTS.get(resolved_role, data.department)
+    user.role=resolved_role
+    user.is_hod=data.is_hod
     user.email=data.email
     user.phone=data.phone
     user.username=data.username
     user.is_active=data.is_active
-    user.dispatch_capacity=data.dispatch_capacity if data.role in {"BME", "Electrical", "IT"} else 1
+    user.dispatch_capacity=data.dispatch_capacity if resolved_role in {"BME", "Electrical", "IT"} else 1
 
     if data.password:
         user.password_hash=bcrypt.hashpw(
@@ -207,7 +236,7 @@ def update_user(
         db, "account.updated", "success", request=request,
         actor_user_id=current_user.id, actor_username=current_user.username,
         target_type="user", target_id=user.id,
-        details={"role": user.role, "active": bool(user.is_active), "mfa_reset": data.reset_mfa},
+        details={"role": user.role, "is_hod": bool(user.is_hod), "active": bool(user.is_active), "mfa_reset": data.reset_mfa},
         commit=False,
     )
     db.commit()

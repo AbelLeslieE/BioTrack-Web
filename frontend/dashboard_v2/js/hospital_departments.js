@@ -1,5 +1,10 @@
 (function exposeHospitalDepartments(global) {
     const departments = [
+        "Biomedical Engineering",
+        "Electrical Engineering",
+        "IT Department",
+        "Plumbing Department",
+        "Finance Department",
         "Anaesthesiology and Critical Care",
         "Audiology and Speech Language Pathology",
         "Cardiothoracic Surgery",

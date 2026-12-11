@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from pydantic import ValidationError
 
-from backend.routes.user_routes import ALLOWED_ROLES, UserCreate, UserUpdate
+from backend.routes.user_routes import ALLOWED_ROLES, UserCreate, UserUpdate, resolve_user_role
 from backend.auth import require_roles
 
 
@@ -33,6 +33,14 @@ class UserValidationTests(unittest.TestCase):
         self.assertEqual(require_roles("BME")(current_user=SimpleNamespace(role="BiomedicalHOD")).role, "BiomedicalHOD")
         self.assertEqual(require_roles("Electrical")(current_user=SimpleNamespace(role="ElectricalHOD")).role, "ElectricalHOD")
         self.assertEqual(require_roles("IT")(current_user=SimpleNamespace(role="ITHOD")).role, "ITHOD")
+
+    def test_hod_checkbox_resolves_department_access_without_a_dropdown_role(self):
+        self.assertEqual(resolve_user_role("BME", "Biomedical Engineering", True), "BiomedicalHOD")
+        self.assertEqual(resolve_user_role("Electrical", "Electrical Engineering", True), "ElectricalHOD")
+        self.assertEqual(resolve_user_role("IT", "IT Department", True), "ITHOD")
+        self.assertEqual(resolve_user_role("User", "Plumbing Department", True), "User")
+        self.assertEqual(resolve_user_role("Business", "Finance Department", True), "Business")
+        self.assertEqual(resolve_user_role("BiomedicalHOD", "Biomedical Engineering", False), "BME")
 
     def test_new_users_require_a_strong_initial_password(self):
         with self.assertRaises(ValidationError):

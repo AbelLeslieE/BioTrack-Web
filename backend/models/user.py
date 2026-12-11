@@ -31,6 +31,11 @@ class User(Base):
 
     role = Column(String, nullable=False)
 
+    # Department leadership is selected independently from the account's
+    # working role.  Legacy engineering HOD roles remain supported so their
+    # existing portals and permissions continue to work.
+    is_hod = Column(Boolean, nullable=False, default=False)
+
     created_at = Column(DateTime)
 
     is_active = Column(Boolean, nullable=False, default=True)

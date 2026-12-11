@@ -17,6 +17,27 @@ const USER_ROLE_LABELS = {
     Business: "Business Office",
 };
 
+const HOD_DEPARTMENT_CONFIG = {
+    "Biomedical Engineering": { role: "BME", label: "Biomedical HOD" },
+    "Electrical Engineering": { role: "Electrical", label: "Electrical HOD" },
+    "IT Department": { role: "IT", label: "IT HOD" },
+    "Plumbing Department": { role: "User", label: "Plumbing HOD" },
+    "Finance Department": { role: "Business", label: "Finance HOD" },
+};
+
+const HOD_BASE_ROLE_BY_STORED_ROLE = {
+    BiomedicalHOD: "BME",
+    ElectricalHOD: "Electrical",
+    ITHOD: "IT",
+};
+
+function userRoleLabel(user) {
+    if (user?.is_hod) {
+        return HOD_DEPARTMENT_CONFIG[user.department]?.label || `${user.department || "Department"} HOD`;
+    }
+    return USER_ROLE_LABELS[user?.role] || user?.role || "Unknown";
+}
+
 function renderUsers() {
     pageContent.innerHTML = `
         <div class="users-page">
@@ -130,13 +151,13 @@ function displayUsers(data) {
 
     const pageItems = TablePagination.pageItems(data, usersPagination);
     body.innerHTML = pageItems.map(user => {
-        const roleClass = userRoleClass(user.role);
+        const roleClass = user.is_hod ? "hod" : userRoleClass(user.role);
         const name = user.name || user.username || "Unnamed user";
         return `
             <tr>
                 <td><div class="users-identity"><span class="users-avatar is-${roleClass}">${escapeHTML(userInitials(name))}</span><div><strong>${escapeHTML(name)}</strong><small>@${escapeHTML(user.username || "—")}</small></div></div></td>
                 <td><div class="users-department"><i data-lucide="building-2"></i><span>${escapeHTML(user.department || "Not assigned")}</span></div></td>
-                <td><span class="users-role-badge is-${roleClass}"><i data-lucide="${userRoleIcon(user.role)}"></i>${escapeHTML(USER_ROLE_LABELS[user.role] || user.role || "Unknown")}</span></td>
+                <td><span class="users-role-badge is-${roleClass}"><i data-lucide="${user.is_hod ? "shield-check" : userRoleIcon(user.role)}"></i>${escapeHTML(userRoleLabel(user))}</span></td>
                 <td><div class="users-contact"><a href="mailto:${escapeHTML(user.email || "")}">${escapeHTML(user.email || "No email")}</a><span>${escapeHTML(user.phone || "No phone")}</span></div></td>
                 <td class="users-actions"><button class="users-icon-button is-edit" type="button" onclick="editUser(${Number(user.id)})" aria-label="Edit ${escapeHTML(name)}"><i data-lucide="pencil"></i><span>Edit</span></button><button class="users-icon-button is-delete" type="button" onclick="deleteUser(${Number(user.id)})" aria-label="Delete ${escapeHTML(name)}"><i data-lucide="trash-2"></i><span>Delete</span></button></td>
             </tr>`;
@@ -163,7 +184,7 @@ function filterUsers() {
     if (!search || !department || !role || !sort) return;
     const query = search.value.trim().toLowerCase();
     filteredUsers = usersCache.filter(user => {
-        const haystack = [user.name, user.username, user.email, user.phone, user.department, USER_ROLE_LABELS[user.role], user.role].join(" ").toLowerCase();
+        const haystack = [user.name, user.username, user.email, user.phone, user.department, userRoleLabel(user), user.role].join(" ").toLowerCase();
         return (!query || haystack.includes(query)) && (!department.value || user.department === department.value) && (!role.value || user.role === role.value);
     });
     const sortKey = sort.value || "name";
@@ -185,6 +206,8 @@ function clearUserFilters() {
 
 function showRegisterUser() {
     const currentUser = editingUserId ? usersCache.find(user => user.id === editingUserId) : null;
+    const currentIsHod = Boolean(currentUser?.is_hod || HOD_BASE_ROLE_BY_STORED_ROLE[currentUser?.role]);
+    const currentBaseRole = HOD_BASE_ROLE_BY_STORED_ROLE[currentUser?.role] || currentUser?.role || "";
     const modalRoot = document.getElementById("userModal");
     if (!modalRoot) return;
     modalRoot.innerHTML = `
@@ -195,8 +218,8 @@ function showRegisterUser() {
                     <div class="user-form-grid">
                         <label><span>Full name</span><input id="newName" maxlength="120" autocomplete="name" placeholder="e.g. Anjali Thomas" required></label>
                         <label><span>Username</span><input id="newUsername" minlength="3" maxlength="80" autocomplete="username" placeholder="e.g. anjali.thomas" required></label>
-                        <label><span>Department</span><select id="newDept" required>${renderHospitalDepartmentOptions(currentUser?.department)}</select></label>
-                        <label><span>Access role</span><select id="newRole" required><option value="">Select a role</option><option value="Manager">Administrator</option><option value="BiomedicalHOD">Biomedical HOD</option><option value="BME">Biomedical Engineer</option><option value="ElectricalHOD">Electrical HOD</option><option value="Electrical">Electrical Engineer</option><option value="ITHOD">IT HOD</option><option value="IT">IT Engineer</option><option value="User">Department User</option><option value="WardBoy">Ward Boy</option><option value="CentralStore">Central Store</option><option value="Business">Business Office</option></select></label>
+                        <div class="user-department-field"><label for="newDept">Department</label><select id="newDept" required>${renderHospitalDepartmentOptions(currentUser?.department)}</select><label id="hodAssignmentField" class="user-hod-assignment" hidden><input id="newIsHod" type="checkbox" ${currentIsHod ? "checked" : ""}><span><strong>Make this user HOD</strong><small id="hodAssignmentHelp">Give this account department-head access.</small></span></label></div>
+                        <label><span>Access role</span><select id="newRole" required><option value="">Select a role</option><option value="Manager">Administrator</option><option value="BME">Biomedical Engineer</option><option value="Electrical">Electrical Engineer</option><option value="IT">IT Engineer</option><option value="User">Department User</option><option value="WardBoy">Ward Boy</option><option value="CentralStore">Central Store</option><option value="Business">Business Office</option></select></label>
                         <label id="dispatchCapacityField" hidden><span>Active call capacity</span><input id="newDispatchCapacity" type="number" min="1" max="10" value="${Number(currentUser?.dispatch_capacity || 1)}" required><small>Maximum calls this engineer may own at the same time.</small></label>
                         <label><span>Email address</span><input id="newEmail" type="email" autocomplete="email" placeholder="name@hospital.org" required></label>
                         <label><span>Phone number</span><input id="newPhone" type="tel" autocomplete="tel" placeholder="10-digit mobile number" required></label>
@@ -210,7 +233,7 @@ function showRegisterUser() {
         </div>`;
     if (currentUser) {
         document.getElementById("newName").value = currentUser.name || "";
-        document.getElementById("newRole").value = currentUser.role || "";
+        document.getElementById("newRole").value = currentBaseRole;
         document.getElementById("newEmail").value = currentUser.email || "";
         document.getElementById("newPhone").value = currentUser.phone || "";
         document.getElementById("newUsername").value = currentUser.username || "";
@@ -218,8 +241,11 @@ function showRegisterUser() {
     }
     const roleSelect = document.getElementById("newRole");
     const departmentSelect = document.getElementById("newDept");
-    if (departmentSelect) departmentSelect.dataset.previousDepartment = ["WardBoy", "CentralStore", "Business", "BiomedicalHOD", "ElectricalHOD", "ITHOD"].includes(currentUser?.role) ? "" : (currentUser?.department || "");
+    const hodCheckbox = document.getElementById("newIsHod");
+    if (departmentSelect) departmentSelect.dataset.previousDepartment = ["WardBoy", "CentralStore"].includes(currentBaseRole) ? "" : (currentUser?.department || "");
     roleSelect?.addEventListener("change", syncServiceRoleDepartment);
+    departmentSelect?.addEventListener("change", syncHodAssignmentField);
+    hodCheckbox?.addEventListener("change", syncHodAssignmentField);
     syncServiceRoleDepartment();
     document.body.classList.add("user-modal-open");
     if (window.lucide) lucide.createIcons();
@@ -230,21 +256,18 @@ function syncServiceRoleDepartment() {
     const roleSelect = document.getElementById("newRole");
     const departmentSelect = document.getElementById("newDept");
     if (!roleSelect || !departmentSelect) return;
-    const capacityField = document.getElementById("dispatchCapacityField");
-    if (capacityField) capacityField.hidden = !["BME", "Electrical", "IT"].includes(roleSelect.value);
-    const lockedDepartment = roleSelect.value === "BiomedicalHOD" ? "Biomedical Engineering"
-        : roleSelect.value === "ElectricalHOD" ? "Electrical Engineering"
-        : roleSelect.value === "ITHOD" ? "IT Department"
-        : roleSelect.value === "WardBoy"
+    const lockedDepartment = roleSelect.value === "WardBoy"
         ? "Hospital Support Services"
-        : roleSelect.value === "CentralStore" ? "Central Store"
-        : roleSelect.value === "Business" ? "Business Office" : "";
+        : roleSelect.value === "CentralStore" ? "Central Store" : "";
     if (lockedDepartment) {
         if (!departmentSelect.disabled) departmentSelect.dataset.previousDepartment = departmentSelect.value || "";
         departmentSelect.innerHTML = `<option value="${lockedDepartment}">${lockedDepartment}</option>`;
         departmentSelect.value = lockedDepartment;
         departmentSelect.disabled = true;
         departmentSelect.closest("label")?.classList.add("is-role-locked");
+        const hodCheckbox = document.getElementById("newIsHod");
+        if (hodCheckbox) hodCheckbox.checked = false;
+        syncHodAssignmentField();
         return;
     }
     if (departmentSelect.disabled) {
@@ -252,6 +275,30 @@ function syncServiceRoleDepartment() {
         departmentSelect.innerHTML = renderHospitalDepartmentOptions(departmentSelect.dataset.previousDepartment || "");
         departmentSelect.closest("label")?.classList.remove("is-role-locked");
     }
+    syncHodAssignmentField();
+}
+
+function syncHodAssignmentField() {
+    const roleSelect = document.getElementById("newRole");
+    const departmentSelect = document.getElementById("newDept");
+    const field = document.getElementById("hodAssignmentField");
+    const checkbox = document.getElementById("newIsHod");
+    const help = document.getElementById("hodAssignmentHelp");
+    const capacityField = document.getElementById("dispatchCapacityField");
+    if (!roleSelect || !departmentSelect || !field || !checkbox) return;
+
+    const config = HOD_DEPARTMENT_CONFIG[departmentSelect.value];
+    field.hidden = !config || departmentSelect.disabled;
+    if (field.hidden) checkbox.checked = false;
+
+    if (config && help) help.textContent = `Assign ${config.label} access for ${departmentSelect.value}.`;
+    if (checkbox.checked && config) {
+        roleSelect.value = config.role;
+        roleSelect.disabled = true;
+    } else {
+        roleSelect.disabled = false;
+    }
+    if (capacityField) capacityField.hidden = checkbox.checked || !["BME", "Electrical", "IT"].includes(roleSelect.value);
 }
 
 function toggleUserPassword() {
@@ -283,7 +330,7 @@ async function registerUser() {
     if (saveButton) saveButton.disabled = true;
     const wasEditing = Boolean(editingUserId);
     try {
-        const payload = { name: newName.value.trim(), department: newDept.value.trim(), role: newRole.value, email: newEmail.value.trim(), phone: newPhone.value.trim(), username: newUsername.value.trim(), password: newPassword.value, is_active: document.getElementById("newAccountStatus")?.value !== "disabled", reset_mfa: Boolean(document.getElementById("resetUserMfa")?.checked), dispatch_capacity: Number(document.getElementById("newDispatchCapacity")?.value || 1) };
+        const payload = { name: newName.value.trim(), department: newDept.value.trim(), role: newRole.value, is_hod: Boolean(document.getElementById("newIsHod")?.checked), email: newEmail.value.trim(), phone: newPhone.value.trim(), username: newUsername.value.trim(), password: newPassword.value, is_active: document.getElementById("newAccountStatus")?.value !== "disabled", reset_mfa: Boolean(document.getElementById("resetUserMfa")?.checked), dispatch_capacity: Number(document.getElementById("newDispatchCapacity")?.value || 1) };
         const response = await fetch(editingUserId ? `/api/users/${editingUserId}` : "/api/users/register", { method: editingUserId ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {

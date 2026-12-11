@@ -42,7 +42,7 @@ class ReleaseMigrationTests(unittest.TestCase):
                 .issubset({column["name"] for column in inspector.get_columns("pm_schedules")})
             )
             self.assertTrue(
-                {"unavailable_on", "availability_note"}
+                {"unavailable_on", "availability_note", "is_hod"}
                 .issubset({column["name"] for column in inspector.get_columns("users")})
             )
             with engine.begin() as connection:

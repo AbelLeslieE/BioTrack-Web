@@ -307,6 +307,10 @@ body.dark-theme .users-stats article strong{color:var(--dark-text)!important}
 body.dark-theme .users-refresh-button,
 body.dark-theme .users-clear-button,
 body.dark-theme .users-icon-button{background:#17273e;border-color:#3a4d68}
+body.dark-theme .user-department-field>label:first-child{color:var(--dark-text)}
+body.dark-theme .user-hod-assignment{background:#172f55;border-color:#315b96}
+body.dark-theme .user-hod-assignment strong{color:#dbeafe}
+body.dark-theme .user-hod-assignment small{color:#9fb0c6}
 
 body.dark-theme .qr-module-status{
     color:#bbf7d0;

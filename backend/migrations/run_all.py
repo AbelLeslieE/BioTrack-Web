@@ -39,6 +39,7 @@ MIGRATIONS = (
     "add_asset_gate_passes",
     "expand_gate_pass_workflow",
     "add_hod_hierarchy",
+    "add_user_hod_designation",
 )
 
 
